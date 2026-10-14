@@ -102,20 +102,27 @@ export interface SendComposer extends ComposerDraft {
 }
 
 /** The send button and the send key: a built-in command, a `!` command beside a run, or a message. */
-export async function sendDraft(composer: SendComposer): Promise<void> {
+export async function sendDraft(composer: SendComposer): Promise<boolean> {
   const { value, attachedReferencesRef, attachedImages, onAudioUnlock, isStreaming, runBuiltinCommand, clearInput, onSend } = composer;
   const msg = value.trim();
   const references = attachedReferencesRef.current;
-  if (!msg && !attachedImages.length && !references.length) return;
+  if (!msg && !attachedImages.length && !references.length) {
+    return false;
+  }
   onAudioUnlock?.();
   const builtinAllowed = !isStreaming || offersBuiltinSlashCommandWhileStreaming(msg);
-  if (builtinAllowed && await runBuiltinCommand(msg)) return;
+  if (builtinAllowed && await runBuiltinCommand(msg)) {
+    return true;
+  }
   // A `!` command runs beside the run, as in pi's TUI; anything else queues.
-  if (isStreaming && !(msg.startsWith("!") && !attachedImages.length)) return;
+  if (isStreaming && !(msg.startsWith("!") && !attachedImages.length)) {
+    return false;
+  }
   clearInput();
   // The chips become `[title](#session:id)` tokens at the end of the message,
   // the one form the server expands (lib/session-reference.ts).
   onSend(withSessionReferences(msg, references), attachedImages.length ? attachedImages : undefined);
+  return true;
 }
 
 export interface QueueComposer extends ComposerDraft {
@@ -124,7 +131,7 @@ export interface QueueComposer extends ComposerDraft {
   onSteer?: (message: string, images?: AttachedImage[]) => void;
   onFollowUp?: (message: string, images?: AttachedImage[]) => void;
   /** sendDraft, bound: a shell command is sent, never steered. */
-  handleSend: () => Promise<void>;
+  handleSend: () => Promise<boolean>;
 }
 
 /** Steers the draft into the running agent or queues it as a follow-up. */

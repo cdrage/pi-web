@@ -825,6 +825,27 @@ test("handleSend lets a handled /mcp through while streaming and sends an unowne
   assert.deepEqual(await run("/mcp login", { isStreaming: true, handled: false }), { builtin: [], sent: [] });
 });
 
+test("sendDraft reports whether it submitted the draft", async () => {
+  const original = "Keep this draft.";
+  const prompt = `${original}\n\nAddress these comments:\n\n1. \`app.ts\` - Fix this line.`;
+  const images = [{ data: "AQID", mimeType: "image/png" }];
+  const calls = [];
+  const composer = {
+    value: prompt,
+    attachedImages: images,
+    attachedReferencesRef: { current: [] },
+    isStreaming: false,
+    runBuiltinCommand: async () => false,
+    clearInput() { calls.push("clear"); },
+    onSend: (message, attached) => calls.push({ message, attached }),
+  };
+
+  assert.equal(await sendDraft({ ...composer, value: "", attachedImages: [] }), false);
+  assert.equal(await sendDraft({ ...composer, isStreaming: true }), false);
+  assert.equal(await sendDraft(composer), true);
+  assert.deepEqual(calls, ["clear", { message: prompt, attached: images }]);
+});
+
 test("restores text and base64 images when editing a user message", () => {
   const message = {
     role: "user",

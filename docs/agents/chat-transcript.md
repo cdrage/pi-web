@@ -29,6 +29,17 @@ A page load puts the caret in the main composer once it renders, as pi's TUI edi
 ## Composer auto-grow (`autoGrowTextarea()` in `components/ChatInput.tsx`)
 - The box fits its text to its cap and then scrolls. The cap is `COMPOSER_MAX_HEIGHT` in `lib/composer-textarea.ts`, `max(200px, 30%` of `--app-viewport-height)`, as pi's TUI editor grows to 30% of the terminal's rows (#1949): one size rather than an expand toggle. Auto-grow reads the box's resolved `max-height`, so CSS and script share the value. A phone keyboard makes the variable the visual viewport's height, so the cap stays 200 px there. A lower cap clipping a draft the last fit showed whole remeasures through the ResizeObserver; a taller window through `resize`. The `height: auto` step clamps `scrollTop` to 0, so the scroll is captured first and replayed last — but only for a caret inside the text. A caret at the end of the draft follows the end of the text: a browser scrolls only for an edit it performed itself, and a change with no keystroke re-wraps the draft taller with no scroll of its own. The run's Steer / Follow-up / Side-chat buttons narrow the composer by ~190 px (idle 754 px, running 560 px for one 820 px column), which re-wrapped a draft held at the 200 px cap and left the caret ~400 px below the fold until the next key.
 
+## Review comments enter the composer
+
+`DiffReview` exports one batch through AppShell to `ChatInputHandle.insertText()`. It preserves the existing draft.
+Add to chat leaves the draft for edits. Add to chat & send calls `ChatInputHandle.submit()` through the normal composer submission path.
+The submit method reads the current input so that a text insert and submission can share one turn.
+The composer's width observer defers height updates to the next frame so that Safari can deliver resize notifications.
+On phones, AppShell closes the file panel after insertion or submission.
+AppShell captures the destination before export. If the chat changes before export completes, the new draft stays untouched.
+An empty export never submits the existing draft.
+The primary export button uses the accent color and shows the comment count. Green notices mark a successful export. Red notices mark failures.
+
 ## Process details start open without an answer (`ProcessDetailsGroup`, `components/ChatWindow.tsx`)
 A grouped turn's Process details start collapsed only when the answer shown under them has text or an image (`collapsesProcessDetails()`, `lib/message-display.ts`). A turn that ends on an error or truncation notice alone, e.g. empty `stopReason: "error"` replies after text and a trailing tool call, still shows that notice but keeps them open: the earlier text is inside them (#906). The group is keyed on this decision, so a leaf switch that changes it resets the group; a search hit inside opens it (`reveal`).
 

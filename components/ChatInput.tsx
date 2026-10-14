@@ -180,6 +180,7 @@ export interface ChatInputHandle {
   pasteText: (text: string) => void;
   /** Insert at the caret as a paragraph of its own: a blockquote must start a line. */
   insertQuote: (text: string) => void;
+  submit: () => Promise<boolean>;
   insertIfEmpty: (text: string) => void;
   replaceMessage: (message: UserMessage) => void;
   prependText: (text: string) => void;
@@ -609,6 +610,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       setHashQuery(null);
       requestAnimationFrame(() => autoGrowTextarea(ta));
     },
+    submit() {
+      return handleSend();
+    },
     insertIfEmpty(text: string) {
       const ta = textareaRef.current;
       const current = ta ? ta.value : value;
@@ -958,6 +962,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     const ta = textareaRef.current;
     if (!ta) return;
     let previousWidth = -1;
+    let frame: number | null = null;
     const observer = new ResizeObserver(([entry]) => {
       // Height updates also notify the observer; remeasure on width changes,
       // and when a lower cap (a shorter viewport, a phone keyboard) clipped
@@ -965,7 +970,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       const clipped = Boolean(ta.value) && ta.style.overflowY === "hidden" && ta.scrollHeight > ta.clientHeight;
       if (entry.contentRect.width === previousWidth && !clipped) return;
       previousWidth = entry.contentRect.width;
-      resizeTextarea();
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
+      }
+
+      // Resize outside observer delivery so Safari can report the new height.
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        resizeTextarea();
+      });
     });
     observer.observe(ta);
     // The cap follows the viewport's height, so a taller window lets a capped
@@ -974,6 +987,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", resizeTextarea);
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
+      }
     };
   }, [resizeTextarea]);
 
@@ -1019,15 +1035,16 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }), [attachedImages.length, clearInput, onBuiltinCommand]);
 
   const handleSend = useCallback(() => sendDraft({
-    value,
-    attachedImages,
+    // A review can insert text and submit before React renders.
+    value: textareaRef.current?.value ?? valueRef.current,
+    attachedImages: attachedImagesRef.current,
     attachedReferencesRef,
     onAudioUnlock,
     isStreaming,
     runBuiltinCommand,
     clearInput,
     onSend,
-  }), [value, attachedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  }), [isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
 
   const slashQuery = !compact && value.startsWith("/") && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
