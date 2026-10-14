@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
@@ -9,6 +9,7 @@ import { vscDarkPlus } from "react-syntax-highlighter/dist/cjs/styles/prism";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { useTheme } from "@/hooks/useTheme";
 import { usePrismLanguage } from "@/hooks/usePrismLanguages";
+import { useCodeReview } from "@/hooks/useCodeReview";
 import {
   DOCX_PREVIEW_MAX_BYTES,
   HTML_PREVIEW_MAX_BYTES,
@@ -33,7 +34,7 @@ import { DelimitedTable } from "./DelimitedTable";
 import { isDelimitedTablePath } from "@/lib/delimited-table";
 import { FrontmatterCard } from "./FrontmatterCard";
 import { MentionIcon } from "./SidebarIcons";
-import { diffGapLabel, parseUnifiedPatch, unifiedDiffLines, type SplitDiffCell, type SplitDiffCellType, type SplitDiffGap, type SplitDiffRow, type UnifiedDiffLine } from "@/lib/patch";
+import { DiffReview } from "./DiffReview";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 import { useI18n } from "@/hooks/useI18n";
 import {
@@ -51,6 +52,8 @@ interface Props {
   sourceSessionId?: string | null;
   onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
+  onAddReview?: (loadPrompt: (cwd?: string) => Promise<string>, send?: boolean) => Promise<boolean>;
+  onOpenDiff?: (filePath: string) => void;
   /** Insert this file's relative path into the chat input (@ mention). */
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   gitRefreshKey?: number;
@@ -355,420 +358,11 @@ function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceS
   );
 }
 
-// The same rows the tool card's split diff parses, in one column; see `unifiedDiffLines()`.
-type DiffLine = UnifiedDiffLine;
-
-// Unchanged lines the patch leaves out between two hunks.
-type DiffGap = SplitDiffGap;
-
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
-
-function diffLines(patch: string): Array<DiffLine | DiffGap> {
-  const files = parseUnifiedPatch(patch);
-  if (!files) return [];
-  return files.flatMap(unifiedDiffLines);
-}
-
-// Renders one diff line's text through the same Prism pipeline the source view
-// uses. The red/green row background, gutter and +/- marker are drawn by the
-// row itself; this only colors the code tokens, with no <pre> wrapper so the
-// inline flow layout stays intact. The theme's <pre> rules (vs draws a border,
-// both set `white-space: pre` and their own font) would land on the wrapper
-// span: they are reset so the row keeps its 20.8px line box. The code span's
-// `white-space` is the highlighter's own (`wrapLongLines`), so the wrap toggle
-// reaches it as a prop. Memoized: a render of the view for any other reason
-// reuses each line's tokens instead of running Prism on every line again.
-const DiffLineCode = memo(function DiffLineCode({
-  text,
-  language,
-  prismReady,
-  isDark,
-  wrapLines,
-}: {
-  text: string;
-  language: string;
-  prismReady: boolean;
-  isDark: boolean;
-  wrapLines: boolean;
-}) {
-  if (!prismReady || language === "text" || !text) {
-    return <>{text || "\u00a0"}</>;
-  }
-  return (
-    <SyntaxHighlighter
-      language={language}
-      style={isDark ? fileViewerDarkTheme : vs}
-      showLineNumbers={false}
-      wrapLongLines={wrapLines}
-      PreTag="span"
-      CodeTag="span"
-      customStyle={{
-        margin: 0,
-        padding: 0,
-        border: 0,
-        backgroundColor: "transparent",
-        display: "inline",
-        overflow: "visible",
-        fontFamily: "inherit",
-        fontSize: "inherit",
-        lineHeight: "inherit",
-        whiteSpace: "inherit",
-        overflowWrap: "inherit",
-      }}
-      codeTagProps={{
-        style: {
-          fontFamily: "var(--font-mono)",
-          fontWeight: "var(--font-mono-weight)",
-        },
-      }}
-    >
-      {text}
-    </SyntaxHighlighter>
-  );
-});
-
-/** Two code columns side by side, or one column; the chat's patch cards take the same two. */
-type DiffLayout = "split" | "stacked";
-
-// Two columns where each still holds about 25 characters of code beside its
-// gutter: the panel's default width on a desktop (42% of the window, at least
-// 360px) has them, a phone's full-screen panel and one dragged narrow do not.
-// Narrower, a split view wraps nearly every line of each column.
-const SPLIT_DIFF_MIN_WIDTH = 520;
-
-/**
- * The diff layout the viewer's own box has room for. Its width, not the
- * window's: a desktop window can hold a file panel as narrow as a phone.
- */
-function useDiffLayout(box: HTMLElement | null): DiffLayout {
-  const [layout, setLayout] = useState<DiffLayout>("stacked");
-  useLayoutEffect(() => {
-    if (!box) return;
-    const update = () => setLayout(box.clientWidth >= SPLIT_DIFF_MIN_WIDTH ? "split" : "stacked");
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [box]);
-  return layout;
-}
-
-// A row of the two-column diff: the old line beside the new one. Hunk headers
-// carry no file content and are dropped, as in the one-column view.
-type DiffRow = Extract<SplitDiffRow, { type: "line" }>;
-
-function diffRows(patch: string): Array<DiffRow | DiffGap> {
-  const files = parseUnifiedPatch(patch);
-  if (!files) return [];
-  return files.flatMap((file) => file.rows.filter((row): row is DiffRow | DiffGap => row.type !== "hunk"));
-}
-
-type DiffSegment<T> = { hidden: true; count: number | null } | { hidden: false; items: T[] };
-
-// Show DIFF_CONTEXT lines around each change and fold the rest. Folded lines
-// and the lines the patch leaves out between hunks share one marker; its count
-// is unknown when a gap's is.
-const DIFF_CONTEXT = 3;
-
-function collapseDiff<T extends { type: string }>(
-  diff: Array<T | DiffGap>,
-  isChange: (item: T) => boolean,
-): { segments: DiffSegment<T>[]; shown: number } {
-  const isGap = (item: T | DiffGap): item is DiffGap => item.type === "gap";
-  const visible = new Set<number>();
-  diff.forEach((item, index) => {
-    if (isGap(item) || !isChange(item)) return;
-    for (let j = Math.max(0, index - DIFF_CONTEXT); j <= Math.min(diff.length - 1, index + DIFF_CONTEXT); j++) {
-      visible.add(j);
-    }
-  });
-  const isShown = (j: number) => !isGap(diff[j]) && visible.has(j);
-  const segments: DiffSegment<T>[] = [];
-  let shown = 0;
-  let i = 0;
-  while (i < diff.length) {
-    if (isShown(i)) {
-      const items: T[] = [];
-      while (i < diff.length && isShown(i)) {
-        const item = diff[i];
-        if (!isGap(item)) items.push(item);
-        i++;
-      }
-      shown += items.length;
-      segments.push({ hidden: false, items });
-    } else {
-      let count: number | null = 0;
-      while (i < diff.length && !isShown(i)) {
-        const item = diff[i];
-        const skipped = isGap(item) ? item.count : 1;
-        count = count === null || skipped === null ? null : count + skipped;
-        i++;
-      }
-      segments.push({ hidden: true, count });
-    }
-  }
-  return { segments, shown };
-}
-
-const DIFF_ADDED_BACKGROUND = "rgba(0,200,80,0.12)";
-const DIFF_REMOVED_BACKGROUND = "rgba(240,60,60,0.14)";
-
-function diffChangeBackground(type: SplitDiffCellType): string {
-  return type === "added"
-    ? DIFF_ADDED_BACKGROUND
-    : type === "removed"
-    ? DIFF_REMOVED_BACKGROUND
-    : type === "empty"
-    ? "var(--bg-subtle)"
-    : "transparent";
-}
-
-function diffChangeBorder(type: SplitDiffCellType): string {
-  return type === "added"
-    ? "3px solid #4ade80"
-    : type === "removed"
-    ? "3px solid #f87171"
-    : "3px solid transparent";
-}
-
-function DiffGapMarker({ count }: { count: number | null }) {
-  const { t } = useI18n();
-  return (
-    <div
-      style={{
-        gridColumn: "1 / -1",
-        padding: "2px 16px",
-        color: "var(--text-dim)",
-        background: "var(--bg-panel)",
-        fontSize: 11,
-        borderTop: "1px solid var(--border)",
-        borderBottom: "1px solid var(--border)",
-      }}
-    >
-      {count === null ? "⋯" : `⋯ ${diffGapLabel(count, t)}`}
-    </div>
-  );
-}
-
-function DiffView({
-  patch,
-  wrapLines,
-  language = "text",
-  prismReady = false,
-  isDark = false,
-  layout = "stacked",
-}: {
-  patch: string;
-  wrapLines: boolean;
-  language?: string;
-  prismReady?: boolean;
-  isDark?: boolean;
-  layout?: DiffLayout;
-}) {
-  const { t } = useI18n();
-  if (layout === "split") {
-    return <SplitDiffView patch={patch} language={language} prismReady={prismReady} isDark={isDark} />;
-  }
-  const diff = diffLines(patch);
-
-  const isChange = (l: DiffLine) => l.type === "added" || l.type === "removed";
-  const hasChanges = diff.some((l) => l.type !== "gap" && isChange(l));
-  if (!hasChanges) {
-    return (
-      <div style={{ padding: "12px 16px", fontSize: 12, color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
-        {t("i18n.noChanges")}
-      </div>
-    );
-  }
-
-  const { segments, shown } = collapseDiff(diff, isChange);
-  const lineNumberStyle = shown <= SOURCE_HIGHLIGHT_MAX_LINES
-    ? FILE_PINNED_LINE_NUMBER_STYLE
-    : FILE_LINE_NUMBER_STYLE;
-  // Highlight code tokens on every visible line once Prism languages are loaded,
-  // but fall back to plain text for oversized diffs (same ceiling as the source
-  // view, where react-syntax-highlighter is replaced by a row renderer).
-  const highlight = language !== "text" && prismReady && shown <= SOURCE_HIGHLIGHT_MAX_LINES;
-
-  return (
-    <div
-      className="file-diff-view"
-      style={{
-        width: wrapLines ? "100%" : "max-content",
-        minWidth: "100%",
-        ...FILE_CODE_STYLE,
-      }}
-    >
-      {segments.map((seg, si) => {
-        if (seg.hidden) return <DiffGapMarker key={si} count={seg.count} />;
-        const lines = seg.items.map((line, li) => {
-          const prefix =
-            line.type === "added" ? "+" : line.type === "removed" ? "-" : " ";
-          const prefixColor =
-            line.type === "added" ? "#4ade80" : line.type === "removed" ? "#f87171" : "var(--text-dim)";
-
-          return (
-            <div
-              key={li}
-              className="file-diff-line"
-              style={{
-                display: "flex",
-                minWidth: "100%",
-                background: diffChangeBackground(line.type),
-                borderLeft: diffChangeBorder(line.type),
-              }}
-            >
-              <span
-                style={lineNumberStyle}
-              >
-                {line.type === "removed" ? line.oldLineNo : line.newLineNo}
-              </span>
-              <span
-                style={{
-                  minWidth: 16,
-                  padding: "0 6px",
-                  color: prefixColor,
-                  userSelect: "none",
-                  flexShrink: 0,
-                  fontWeight: 600,
-                }}
-              >
-                {prefix}
-              </span>
-              <span
-                className="file-diff-line-content"
-                style={{
-                  flexShrink: wrapLines ? 1 : 0,
-                  minWidth: 0,
-                  padding: "0 8px 0 0",
-                  whiteSpace: wrapLines ? "pre-wrap" : "pre",
-                  overflowWrap: wrapLines ? "anywhere" : "normal",
-                  color: "var(--text)",
-                }}
-              >
-                {highlight
-                  ? (
-                    <DiffLineCode
-                      text={line.text || ""}
-                      language={language}
-                      prismReady={prismReady}
-                      isDark={isDark}
-                      wrapLines={wrapLines}
-                    />
-                  )
-                  : (line.text || " ")}
-              </span>
-            </div>
-          );
-        });
-        return <div key={si}>{lines}</div>;
-      })}
-    </div>
-  );
-}
-
-/**
- * The old file beside the new one, from the rows the chat's patch cards parse.
- * One grid of two equal columns, so a line keeps its neighbour on the other
- * side level with it. Its lines always wrap, as the patch cards' do: unwrapped,
- * a column must be as wide as the longest line on either side, and in a panel
- * narrower than one long line the new side sat wholly off screen.
- */
-function SplitDiffView({
-  patch,
-  language,
-  prismReady,
-  isDark,
-}: {
-  patch: string;
-  language: string;
-  prismReady: boolean;
-  isDark: boolean;
-}) {
-  const { t } = useI18n();
-  const rows = diffRows(patch);
-  const isChange = (row: DiffRow) => row.left.type !== "context" || row.right.type !== "context";
-  if (!rows.some((row) => row.type !== "gap" && isChange(row))) {
-    return (
-      <div style={{ padding: "12px 16px", fontSize: 12, color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
-        {t("i18n.noChanges")}
-      </div>
-    );
-  }
-
-  const { segments, shown } = collapseDiff(rows, isChange);
-  // Each row is two highlighted lines: the same budget of lines as one column.
-  const highlight = language !== "text" && prismReady && shown * 2 <= SOURCE_HIGHLIGHT_MAX_LINES;
-  const cell = (cell: SplitDiffCell, side: "left" | "right", key: string) => (
-    <div
-      key={key}
-      className="file-diff-line"
-      style={{
-        display: "flex",
-        minWidth: 0,
-        background: diffChangeBackground(cell.type),
-        borderLeft: diffChangeBorder(cell.type),
-        borderRight: side === "left" ? "1px solid var(--border)" : undefined,
-      }}
-    >
-      <span style={FILE_LINE_NUMBER_STYLE}>{cell.lineNo ?? ""}</span>
-      <span
-        style={{
-          minWidth: 16,
-          padding: "0 6px",
-          color: cell.type === "added" ? "#4ade80" : cell.type === "removed" ? "#f87171" : "var(--text-dim)",
-          userSelect: "none",
-          flexShrink: 0,
-          fontWeight: 600,
-        }}
-      >
-        {cell.type === "added" ? "+" : cell.type === "removed" ? "-" : " "}
-      </span>
-      <span
-        className="file-diff-line-content"
-        style={{
-          flex: "1 1 auto",
-          minWidth: 0,
-          padding: "0 8px 0 0",
-          whiteSpace: "pre-wrap",
-          overflowWrap: "anywhere",
-          color: "var(--text)",
-        }}
-      >
-        {highlight && cell.type !== "empty"
-          ? <DiffLineCode text={cell.text} language={language} prismReady={prismReady} isDark={isDark} wrapLines />
-          : (cell.text || " ")}
-      </span>
-    </div>
-  );
-
-  return (
-    <div
-      className="file-diff-view is-split"
-      style={{
-        display: "grid",
-        gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-        ...FILE_CODE_STYLE,
-      }}
-    >
-      {segments.flatMap((seg, si) => seg.hidden
-        ? [<DiffGapMarker key={si} count={seg.count} />]
-        : seg.items.flatMap((row, ri) => [
-          cell(row.left, "left", `${si}-${ri}-left`),
-          cell(row.right, "right", `${si}-${ri}-right`),
-        ]))}
-    </div>
-  );
-}
-
-// Only primitive props: the viewer re-renders for reasons of its own (the
-// sidebar toggled, a watch reconnecting), which must not tokenize up to
-// SOURCE_HIGHLIGHT_MAX_LINES lines again.
-const MemoizedDiffView = memo(DiffView);
 
 function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Props) {
   const { t } = useI18n();
@@ -1471,6 +1065,8 @@ export function FileViewer({
   sourceSessionId,
   onOpenFile,
   onMentionLines,
+  onAddReview,
+  onOpenDiff,
   onAtMention,
   gitRefreshKey,
   initialDisplayMode,
@@ -1504,6 +1100,8 @@ export function FileViewer({
       sourceSessionId={sourceSessionId}
       onOpenFile={onOpenFile}
       onMentionLines={onMentionLines}
+      onAddReview={onAddReview}
+      onOpenDiff={onOpenDiff}
       onAtMention={onAtMention}
       gitRefreshKey={gitRefreshKey}
       initialDisplayMode={initialDisplayMode}
@@ -1521,6 +1119,8 @@ function TextFileViewer({
   sourceSessionId,
   onOpenFile,
   onMentionLines,
+  onAddReview,
+  onOpenDiff,
   onAtMention,
   gitRefreshKey,
   initialDisplayMode,
@@ -1553,13 +1153,6 @@ function TextFileViewer({
   const shownVersionRef = useRef<string | null>(null);
   const gitDiffRequestRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  // The content box as state too, so its width can choose the diff's columns.
-  const [contentBox, setContentBox] = useState<HTMLDivElement | null>(null);
-  const attachContentBox = useCallback((element: HTMLDivElement | null) => {
-    contentRef.current = element;
-    setContentBox(element);
-  }, []);
-  const diffLayout = useDiffLayout(contentBox);
   const autoDiffAppliedRef = useRef(false);
   const defaultPreviewEligibleRef = useRef(
     initialState === undefined && initialDisplayMode === undefined,
@@ -1808,10 +1401,10 @@ function TextFileViewer({
 
   const hasGitDiff = gitDiff?.supported === true && typeof gitDiff.patch === "string";
   const isDeletedDiff = hasGitDiff && gitDiff.status === "deleted";
-
-  useEffect(() => {
-    if (gitDiffResolved && !hasGitDiff && displayMode === "diff") updateDisplayMode("source");
-  }, [displayMode, gitDiffResolved, hasGitDiff, updateDisplayMode]);
+  const review = useCodeReview(cwd ?? "", filePath, gitDiff?.patch ?? "", gitRefreshKey);
+  // Keep the review view available while old comments leave the draft.
+  const hasReviewView = hasGitDiff || review.state.comments.length > 0
+    || requestedInitialDisplayMode === "diff" || initialDisplayMode === "diff" || displayMode === "diff";
 
   // Wait for the git request before restoring diff mode so the unresolved
   // placeholder cannot immediately demote it back to source.
@@ -1977,7 +1570,7 @@ function TextFileViewer({
 
   useEffect(() => {
     if (!scrollRestorePendingRef.current || loading) return;
-    if (error && !isDeletedDiff) return;
+    if (error && !isDeletedDiff && displayMode !== "diff") return;
     if (requestedInitialDisplayMode === "diff" && !gitDiffResolved) return;
     if (requestedInitialDisplayMode === "diff" && hasGitDiff && displayMode !== "diff") return;
 
@@ -2097,7 +1690,7 @@ function TextFileViewer({
     );
   }
 
-  if (error && !isDeletedDiff) {
+  if (error && !isDeletedDiff && displayMode !== "diff") {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "#f87171", fontSize: 13 }}>
         {error}
@@ -2105,7 +1698,7 @@ function TextFileViewer({
     );
   }
 
-  if (!data && !isDeletedDiff) return null;
+  if (!data && !isDeletedDiff && displayMode !== "diff") return null;
 
   const content = viewerContent;
   const lines = sourceLines;
@@ -2114,13 +1707,15 @@ function TextFileViewer({
     : [
         "source",
         ...(hasPreview ? ["preview" as const] : []),
-        ...(hasGitDiff ? ["diff" as const] : []),
+        ...(hasReviewView ? ["diff" as const] : []),
       ];
   const metadata = isDeletedDiff
     ? t("files.deleted")
-    : isBinary
-      ? `${t("files.binary")} · ${formatSize(data!.size)}`
-      : `${language} · ${lines.length} lines · ${formatSize(data!.size)}`;
+    : !data
+      ? t("review.noChanges")
+      : isBinary
+        ? `${t("files.binary")} · ${formatSize(data.size)}`
+        : `${language} · ${lines.length} lines · ${formatSize(data.size)}`;
 
   return (
     <div className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", position: "relative" }}>
@@ -2208,7 +1803,7 @@ function TextFileViewer({
               </button>
             )}
             {/* A split diff always wraps (see SplitDiffView): no wrap choice to offer there. */}
-            {(effectiveDisplayMode === "source" || (effectiveDisplayMode === "diff" && diffLayout === "stacked")) && !isBinary && (
+            {(effectiveDisplayMode === "source" || effectiveDisplayMode === "diff") && !isBinary && (
               <>
                 <button
                   type="button"
@@ -2269,7 +1864,7 @@ function TextFileViewer({
 
       {/* Content area */}
       <div
-        ref={attachContentBox}
+        ref={contentRef}
         className="file-viewer-content"
         onScroll={(event) => {
           viewerStateRef.current.scrollTop = event.currentTarget.scrollTop;
@@ -2277,14 +1872,13 @@ function TextFileViewer({
         }}
         style={{ flex: 1, overflow: "auto", background: "var(--bg)", paddingBottom: showLoadMore ? 48 : undefined }}
       >
-        {effectiveDisplayMode === "diff" && hasGitDiff ? (
-          <MemoizedDiffView
-            patch={gitDiff.patch!}
-            wrapLines={wrapLines}
-            language={language}
-            prismReady={prismReady}
-            isDark={isDark}
-            layout={diffLayout}
+        {effectiveDisplayMode === "diff" && hasReviewView ? (
+          <DiffReview
+            patch={gitDiff?.patch ?? ""}
+            filePath={filePath}
+            review={review}
+            onAddReview={onAddReview}
+            onOpenDiff={onOpenDiff}
           />
         ) : isHtml && effectiveDisplayMode === "preview" && data?.truncated && !htmlFull?.text ? (
           <div style={{ padding: 24, color: "var(--text-dim)", fontSize: 12 }}>

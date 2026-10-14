@@ -128,11 +128,8 @@ test("partly loaded HTML previews up to the HTML cap; partly loaded markdown doe
   assert.equal(hasPreview({ ...partial, size: cap + 1 }, false, false, true, cap), true);
 });
 
-test("the line-number gutter is pinned only in views of at most SOURCE_HIGHLIGHT_MAX_LINES rows", () => {
-  // Evaluate the module's own style constants (the numbers in the highlighted,
-  // plain and diff views all come from these), the highlighted and lightweight
-  // source elements and the Diff view's rows, instead of matching the
-  // component's text.
+test("the source gutter stays pinned only in highlighted views", () => {
+  // Exercise both source views with their actual gutter styles.
   const file = ts.createSourceFile("FileViewer.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const constants = (...names) => {
     const statements = names.map((name) => {
@@ -147,7 +144,7 @@ test("the line-number gutter is pinned only in views of at most SOURCE_HIGHLIGHT
     const { outputText } = ts.transpileModule(`${statements.join("\n")}\nreturn [${names.join(", ")}];`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
     return new Function(outputText)();
   };
-  const [codeStyle, gutterStyle, pinnedStyle, maxRows] = constants("FILE_CODE_STYLE", "FILE_LINE_NUMBER_STYLE", "FILE_PINNED_LINE_NUMBER_STYLE", "SOURCE_HIGHLIGHT_MAX_LINES");
+  const [codeStyle, gutterStyle, pinnedStyle] = constants("FILE_CODE_STYLE", "FILE_LINE_NUMBER_STYLE", "FILE_PINNED_LINE_NUMBER_STYLE");
 
   // Build the source views without mounting the file-fetching component, with
   // the real gutter styles in place.
@@ -173,28 +170,14 @@ test("the line-number gutter is pinned only in views of at most SOURCE_HIGHLIGHT
   const render = new Function("React", "useMemo", "gutterStyle", "pinnedStyle", outputText)(React, (calculate) => calculate(), gutterStyle, pinnedStyle);
   const { lightweightSourceLines: rows, highlightedSource } = render({ content: "line\n".repeat(1_000), language: "text" }, "source");
   const numberStyle = rows[0].props.children[0].props.style;
-  // The Diff view's first row number, with every row an added line.
-  const diffView = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "DiffView");
-  const { outputText: diffOutput } = ts.transpileModule(`${declarations("DIFF_CONTEXT", "collapseDiff", "DIFF_ADDED_BACKGROUND", "DIFF_REMOVED_BACKGROUND", "diffChangeBackground", "diffChangeBorder")}\nreturn ${diffView.getText(file)}`, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } });
-  const diffNumberStyle = (rowCount) => {
-    const added = Array.from({ length: rowCount }, (_, index) => ({ type: "added", text: "line", oldLineNo: null, newLineNo: index + 1 }));
-    const DiffView = new Function("React", "useI18n", "diffLines", "SOURCE_HIGHLIGHT_MAX_LINES", "FILE_CODE_STYLE", "FILE_LINE_NUMBER_STYLE", "FILE_PINNED_LINE_NUMBER_STYLE", diffOutput)(
-      React, () => ({ t: (key) => key }), () => added, maxRows, codeStyle, gutterStyle, pinnedStyle,
-    );
-    return DiffView({ patch: "" }).props.children[0].props.children[0].props.children[0].props.style;
-  };
-
   // The pinned gutter is the same column, pinned to the left edge of the
   // viewer's `overflow: auto` content box above the tokens that slide behind it.
   for (const [key, value] of Object.entries(gutterStyle)) assert.equal(pinnedStyle[key], value, key);
   assert.equal(pinnedStyle.position, "sticky");
   assert.equal(pinnedStyle.left, 0);
   assert.ok(pinnedStyle.zIndex >= 1, "the pinned gutter must stack above the scrolling text");
-  // Views of at most SOURCE_HIGHLIGHT_MAX_LINES rows pin it: the highlighted
-  // Source view (never longer) and a diff up to that many rows.
+  // Highlighted source views stay within SOURCE_HIGHLIGHT_MAX_LINES rows.
   assert.deepEqual(highlightedSource.props.lineNumberStyle, pinnedStyle);
-  assert.equal(diffNumberStyle(maxRows), pinnedStyle);
-  assert.equal(diffNumberStyle(maxRows + 1), gutterStyle);
   // The plain fallback has more rows than that by definition, and the browser
   // repositions every sticky cell on each scroll: its numbers stay unpinned.
   assert.equal(numberStyle, gutterStyle);
@@ -203,55 +186,6 @@ test("the line-number gutter is pinned only in views of at most SOURCE_HIGHLIGHT
   // The gutter repeats the code line's height in px, so a code-font change
   // without it puts the numbers off the line boxes they belong to.
   assert.equal(parseFloat(numberStyle.lineHeight), Number((codeStyle.fontSize * codeStyle.lineHeight).toFixed(1)));
-});
-
-test("the split diff sets each old line beside the line that replaced it", async () => {
-  const { parseUnifiedPatch } = await import("../lib/patch.ts");
-  const { outputText } = ts.transpileModule(`
-    ${declarations("diffRows", "DIFF_CONTEXT", "collapseDiff", "DIFF_ADDED_BACKGROUND", "DIFF_REMOVED_BACKGROUND", "diffChangeBackground", "diffChangeBorder", "SplitDiffView")}
-    return SplitDiffView;
-  `, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } });
-  const SplitDiffView = new Function("React", "useI18n", "parseUnifiedPatch", "DiffGapMarker", "DiffLineCode", "SOURCE_HIGHLIGHT_MAX_LINES", "FILE_CODE_STYLE", "FILE_LINE_NUMBER_STYLE", outputText)(
-    React, () => ({ t: (key) => key }), parseUnifiedPatch, "gap", "code", 1_000, {}, {},
-  );
-  const patch = [
-    "--- a/app.ts",
-    "+++ b/app.ts",
-    "@@ -1,3 +1,4 @@",
-    " keep",
-    "-old one",
-    "-old two",
-    "+new one",
-    "+new two",
-    "+added",
-    " end",
-  ].join("\n");
-  const view = SplitDiffView({ patch, language: "text", prismReady: false, isDark: false });
-  const cells = view.props.children;
-  const text = (cell) => cell.props.children[2].props.children;
-  const number = (cell) => cell.props.children[0].props.children;
-  // Two cells a row: left the old file, right the new one.
-  assert.deepEqual(cells.map(text), ["keep", "keep", "old one", "new one", "old two", "new two", " ", "added", "end", "end"]);
-  assert.deepEqual(cells.map(number), [1, 1, 2, 2, 3, 3, "", 4, 4, 5]);
-
-  // Two equal halves of the box, lines wrapping inside them: an unwrapped
-  // column as wide as the longest line pushed the new side off a narrow panel.
-  assert.equal(view.props.style.gridTemplateColumns, "minmax(0, 1fr) minmax(0, 1fr)");
-  assert.equal(view.props.style.width, undefined);
-  assert.equal(cells[0].props.children[2].props.style.whiteSpace, "pre-wrap");
-});
-
-test("the diff takes two columns only where the viewer's own box has room for them", () => {
-  // The box's width decides, never the window's: a desktop window holds a file
-  // panel as narrow as a phone.
-  assert.match(source, /setLayout\(box\.clientWidth >= SPLIT_DIFF_MIN_WIDTH \? "split" : "stacked"\)/);
-  assert.match(source, /const diffLayout = useDiffLayout\(contentBox\);/);
-  assert.match(source, /ref=\{attachContentBox\}\s+className="file-viewer-content"/);
-  assert.match(source, /<MemoizedDiffView[\s\S]{0,400}layout=\{diffLayout\}[\s\S]{0,40}\/>/);
-  // The panel's default width on a desktop (at least 360px, 42% of the window:
-  // 538px at 1280) splits; a phone's 390px panel does not.
-  const [minWidth] = new Function(`${ts.transpileModule(declarations("SPLIT_DIFF_MIN_WIDTH"), {}).outputText}\nreturn [SPLIT_DIFF_MIN_WIDTH];`)();
-  assert.ok(minWidth <= 0.42 * 1280 && minWidth > 390);
 });
 
 test("a link's chunks stop loading by themselves once one fails", () => {
