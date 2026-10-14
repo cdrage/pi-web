@@ -1,10 +1,12 @@
 import type { LocalePlugin } from "../types";
+import { previewKo } from "./previews";
 
 /** Pi Web 한국어 언어 패키지. */
 export const koLocale: LocalePlugin = {
   id: "ko",
   label: "한국어",
   messages: {
+    ...previewKo,
     "layout.resizeTerminal": "터미널 패널 크기 조절",
     "terminal.showPanel": "터미널 패널 표시",
     "terminal.hidePanel": "터미널 패널 숨기기",

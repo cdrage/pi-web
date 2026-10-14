@@ -1,10 +1,12 @@
 import type { LocalePlugin } from "../types";
+import { previewEn } from "./previews";
 
 /**
  * Pi Web 内置英语消息：every key the UI may ask for. Its keys are `MessageKey`, so a key
  * missing here fails `tsc`, and every other locale must have exactly these keys.
  */
 export const enMessages = {
+  ...previewEn,
   "review.title": "Code review",
   "review.previousFile": "Previous changed file",
   "review.nextFile": "Next changed file",

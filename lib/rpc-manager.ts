@@ -52,6 +52,7 @@ import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
 import { createReadOnlyMcpPolicyExtension, createSubagentMcpPolicyExtension } from "./mcp-read-only-policy";
+import { previewExtension, previewPolicy } from "./pd-preview";
 import { createSubagentSkillsBinding } from "./subagent-skills";
 import { subagentPromptLoaderOptions } from "./subagent-prompt";
 import { collectStartupIssues, limitStartupNotices } from "./startup-issues";
@@ -886,6 +887,8 @@ export async function startRpcSession(
                     settingsManager.getDefaultTools(),
                   ))]
                 : []),
+              previewExtension(agentDir),
+              previewPolicy(),
               createProjectCommandBashExtension({
                 cwd: sessionCwd,
                 settings: settingsManager,
