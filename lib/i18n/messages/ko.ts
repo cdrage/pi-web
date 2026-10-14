@@ -5,6 +5,10 @@ export const koLocale: LocalePlugin = {
   id: "ko",
   label: "한국어",
   messages: {
+    "layout.resizeTerminal": "터미널 패널 크기 조절",
+    "terminal.showPanel": "터미널 패널 표시",
+    "terminal.hidePanel": "터미널 패널 숨기기",
+    "terminal.zenburnTheme": "터미널을 Zenburn 테마로 전환",
     "review.title": "코드 검토",
     "review.previousFile": "이전 변경 파일",
     "review.nextFile": "다음 변경 파일",
