@@ -11,8 +11,13 @@
 import { refractor } from "refractor/core";
 import { PRISM_LANGUAGE_ALIASES, PRISM_LANGUAGE_MODULES } from "./prism-language-table";
 
+const SVELTE_LANGUAGE = "svelte";
+
 /** The module that registers `name`, a Prism language or alias; undefined for a name Prism lacks. */
 function moduleOf(name: string): string | undefined {
+  if (name === SVELTE_LANGUAGE) {
+    return name;
+  }
   if (Object.hasOwn(PRISM_LANGUAGE_MODULES, name)) return name;
   if (Object.hasOwn(PRISM_LANGUAGE_ALIASES, name)) return PRISM_LANGUAGE_ALIASES[name];
   return undefined;
@@ -37,7 +42,11 @@ export function loadPrismLanguage(lang: string | undefined): Promise<void> {
   const source = moduleOf(lang!)!;
   let loading = loads.get(source);
   if (!loading) {
-    loading = PRISM_LANGUAGE_MODULES[source]().then(
+    // The custom Svelte grammar needs markup, styles, and TypeScript first.
+    const syntaxModule = source === SVELTE_LANGUAGE
+      ? Promise.all([loadPrismLanguage("markup"), loadPrismLanguage("css"), loadPrismLanguage("typescript")]).then(() => import("./svelte-syntax"))
+      : PRISM_LANGUAGE_MODULES[source]();
+    loading = syntaxModule.then(
       ({ default: syntax }) => {
         refractor.register(syntax);
         loaded.add(source);

@@ -76,12 +76,6 @@
 .diff-review-list-actions { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; }
 .diff-review-list-actions > button:last-child { margin-left: auto; color: var(--text-muted); }
 
-/* Keep the comment action visible when the code scrolls horizontally. */
-.diff-review-selection { position: sticky; left: 0; display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: fit-content; max-width: 100%; padding: 6px 12px; background: var(--bg-panel); border-block: 1px solid var(--border); color: var(--text-muted); font-family: var(--font-ui); font-size: 11px; line-height: 1.5; }
-.diff-review-selection > span { font-variant-numeric: tabular-nums; }
-.diff-review-selection > button { flex-shrink: 0; }
-.diff-review button.diff-review-dismiss { border: 0; background: transparent; padding: 4px; color: var(--text-muted); }
-
 .diff-review-code { width: 100%; overflow-x: auto; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; }
 .diff-review-hunk { min-width: 100%; width: max-content; box-sizing: border-box; padding: 3px 12px; background: var(--bg-panel); color: var(--text-dim); border-block: 1px solid var(--border); font-size: 11px; white-space: pre; }
 .diff-review-row { display: flex; min-width: 100%; width: max-content; box-sizing: border-box; border-left: 3px solid transparent; }
@@ -97,6 +91,18 @@
 .diff-review-added .diff-review-prefix { color: #4ade80; }
 .diff-review-removed .diff-review-prefix { color: #f87171; }
 .diff-review-row code { white-space: pre; padding-right: 12px; }
+.diff-review-edit-gutter { flex: 0 0 24px; background: var(--bg-panel); }
+.diff-review button.diff-review-edit-line { display: flex; align-items: center; justify-content: center; width: 24px; height: 100%; min-height: 0; padding: 0; border: 0; border-radius: 0; color: var(--text-muted); opacity: 0; }
+.diff-review-row:hover .diff-review-edit-line,
+.diff-review-row:focus-within .diff-review-edit-line { opacity: 1; }
+.diff-review.is-wrapped .diff-review-edit-line { height: auto; min-height: 1.6em; font-size: inherit; }
+
+/* Keep one gutter per source line while long tokens wrap inside the code column. */
+.diff-review.is-wrapped .diff-review-row,
+.diff-review.is-wrapped .diff-review-hunk { width: 100%; }
+.diff-review.is-wrapped .diff-review-row code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-review.is-wrapped .diff-review-hunk { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-review.is-wrapped .diff-review-gutter { display: flex; align-items: flex-start; justify-content: flex-end; }
 
 .diff-review-card,
 .diff-review-editor {
@@ -121,6 +127,8 @@
 .diff-review-anchor { color: var(--text-dim); }
 .diff-review-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
 .diff-review-card-actions { display: flex; gap: 6px; }
+.diff-review-editor .diff-review-card-actions { align-items: center; flex-wrap: wrap; }
+.diff-review-selection-label { margin-left: auto; color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .diff-review-snippet { overflow: auto; max-height: 180px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); font-family: var(--font-mono); font-size: 11px; }
 .diff-review-editor textarea { display: block; box-sizing: border-box; width: 100%; resize: vertical; min-height: 70px; margin-bottom: 8px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); font-size: 12px; }
 
@@ -130,6 +138,7 @@
   .diff-review button.diff-review-search-toggle { min-width: 36px; }
   .diff-review-row > .diff-review-gutter { min-height: 28px; }
   .diff-review-row { min-height: 28px; align-items: stretch; }
+  .diff-review button.diff-review-edit-line { min-height: 28px; opacity: 1; }
   .diff-review-row code,
   .diff-review-prefix { line-height: 28px; }
 }

@@ -22,6 +22,7 @@ const GIT_STATUS_MAX_BUFFER = 8 * 1024 * 1024;
 // A diff is bounded by its own output, never by the size of the file it describes.
 // A 1 MiB patch is already far past what the viewer can usefully render.
 const GIT_DIFF_MAX_BYTES = 1024 * 1024;
+const GITLINK_MODE = "160000";
 
 /** What one git child gets: a bigger buffer, and the request whose abort kills it. */
 interface GitRunOptions {
@@ -318,6 +319,7 @@ async function createTrackedFilePatch(
       "--no-color",
       "--no-ext-diff",
       "--unified=3",
+      "--submodule=short",
       "HEAD",
       "--",
       ...paths,
@@ -388,10 +390,20 @@ export async function getGitFileDiff(cwd: string, filePath: string): Promise<Git
     return { supported: true, status, patch };
   }
 
-  // The path as given, not its real path: a link (a file turned into one, say)
-  // would show its target's diff, and a submodule is a directory.
+  // Read the path as given so a symbolic file never shows its target's diff.
   const stat = await fs.promises.lstat(resolvedFilePath).catch(() => null);
-  if (!stat?.isFile()) return { supported: false };
+  if (stat?.isDirectory()) {
+    const patch = await createTrackedFilePatch(repositoryRoot, relativePath, entry.originalPath, gitConfig);
+    const mode = patch?.match(/^index [a-f0-9]+\.\.[a-f0-9]+ (\d+)$/m)?.[1];
+    const submodule = mode === GITLINK_MODE || patch?.includes(`\nnew file mode ${GITLINK_MODE}\n`);
+    if (!submodule || !patch?.includes("\n@@ ")) {
+      return { supported: false };
+    }
+    return { supported: true, status, patch, submodule: true };
+  }
+  if (!stat?.isFile()) {
+    return { supported: false };
+  }
 
   // A path in HEAD needs no working-copy bytes: `git diff HEAD` reads the blobs,
   // its output is capped, and a binary file answers "Binary files … differ" with

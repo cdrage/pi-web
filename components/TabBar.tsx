@@ -1,6 +1,7 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
+import { dirtyFilePaths, subscribeFileEdits } from "@/lib/file-edit-store";
 import { getFileIcon } from "./FileIcons";
 import { useHorizontalStrip } from "@/hooks/useHorizontalStrip";
 import { useI18n } from "@/hooks/useI18n";
@@ -31,6 +32,8 @@ interface Props {
   onReorderTab?: (source: string, target: string, after: boolean) => void;
 }
 
+const serverDirtyPaths = () => "[]";
+
 export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTab }: Props) {
   const { t } = useI18n();
   const [hoveredClose, setHoveredClose] = useState<string | null>(null);
@@ -39,6 +42,8 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
   const listRef = useHorizontalStrip<HTMLDivElement>('[role="tab"][aria-selected="true"]', `${tabs.length}\n${activeTabId}`);
   const draggedId = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; after: boolean } | null>(null);
+  const dirtyPaths = useSyncExternalStore(subscribeFileEdits, dirtyFilePaths, serverDirtyPaths);
+  const dirtyFiles = new Set<string>(JSON.parse(dirtyPaths));
 
   return (
     <div
@@ -164,6 +169,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
             >
               {tab.label}
             </span>
+            {!tab.kind && dirtyFiles.has(tab.filePath) && <span aria-label={t("files.editor.unsaved")} title={t("files.editor.unsaved")} style={{ color: "var(--accent)" }}>●</span>}
             <button
               draggable={false}
               onDragStart={(event) => event.stopPropagation()}

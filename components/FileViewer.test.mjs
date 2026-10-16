@@ -32,7 +32,7 @@ test("lightweight source rows are skipped for highlighted, diff, and preview vie
   ).map((node) => node.getText(file)).join("\n");
   const { outputText } = ts.transpileModule(`
     ${declarations("sourceLineClassName")}
-    return (data, displayMode, hasGitDiff = false, isDeletedDiff = false, wrapLines = false, filePath = "/tmp/file.txt", targetLines = undefined) => {
+    return (data, displayMode, hasGitDiff = false, isDiffOnly = false, wrapLines = false, filePath = "/tmp/file.txt", draft = null, targetLines = undefined) => {
       const isDelimitedTablePath = (path) => /\\.(csv|tsv)$/i.test(path);
       const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;
       const HTML_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
@@ -46,6 +46,7 @@ test("lightweight source rows are skipped for highlighted, diff, and preview vie
 
   assert.equal(render({ ...large, content: "line\n".repeat(999) }, "source"), null);
   assert.equal(render(large, "diff", true), null);
+  assert.equal(render(large, "source", true, false, false, "/tmp/file.txt", { text: "draft" }), null);
   assert.equal(render(large, "source", true, true), null);
   for (const language of ["html", "markdown"]) {
     assert.equal(render({ ...large, language }, "preview"), null);
@@ -67,51 +68,54 @@ test("lightweight source rows are skipped for highlighted, diff, and preview vie
   assert.equal(render(large, "source", false, false, true)[0].props.children[1].props.style.whiteSpace, "pre-wrap");
 
   // A link's lines are marked, and only those.
-  const marked = render({ ...large, content: "line\n".repeat(1_200) }, "source", false, false, false, "/tmp/file.txt", { start: 10, end: 12 })
+  const marked = render({ ...large, content: "line\n".repeat(1_200) }, "source", false, false, false, "/tmp/file.txt", null, { start: 10, end: 12 })
     .filter((row) => row.props.className.includes("is-link-target"))
     .map((row) => row.props["data-line-number"]);
   assert.deepEqual(marked, [10, 11, 12]);
 });
 
-test("the diff view wraps when the viewer wraps, and the key reaches the diff", () => {
-  const diffView = source.slice(source.indexOf("function DiffView"), source.indexOf("function ImageViewer"));
-  assert.notEqual(source.indexOf("function DiffView"), -1);
+test("the diff view wraps when the viewer wraps, and the key reaches the diff", async () => {
+  const [diffView, styles] = await Promise.all([
+    readFile(new URL("./DiffReview.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./DiffReview.css", import.meta.url), "utf8"),
+  ]);
 
-  // Wrapped: the box stops being the widest line's width and the row's text
-  // column gives way instead of pushing a horizontal scrollbar.
-  assert.match(diffView, /width: wrapLines \? "100%" : "max-content"/);
-  assert.match(diffView, /whiteSpace: wrapLines \? "pre-wrap" : "pre"/);
-  assert.match(diffView, /overflowWrap: wrapLines \? "anywhere" : "normal"/);
-  assert.match(diffView, /flexShrink: wrapLines \? 1 : 0/);
-  // Unwrapped stays exactly as before: one line per row, sideways scroll. The
-  // +/- marker column never shrinks either way.
-  assert.match(diffView, /padding: "0 6px",[\s\S]{0,160}flexShrink: 0/);
-  assert.match(source, /<MemoizedDiffView[\s\S]{0,200}patch=\{gitDiff\.patch!\}[\s\S]{0,200}wrapLines=\{wrapLines\}[\s\S]{0,200}language=\{language\}[\s\S]{0,200}prismReady=\{prismReady\}[\s\S]{0,200}isDark=\{isDark\}[\s\S]{0,200}\/>/);
+  // The review component receives the viewer's choice and applies its wrap class.
+  assert.match(source, /<DiffReview\b[^>]*wrapLines=\{wrapLines\}/);
+  assert.match(diffView, /className=\{wrapLines \? "diff-review is-wrapped" : "diff-review"\}/);
+  assert.match(styles, /\.diff-review\.is-wrapped \.diff-review-row,[^{]*\{ width: 100%; \}/);
+  assert.match(styles, /\.diff-review\.is-wrapped \.diff-review-row code \{ flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; \}/);
+
+  // Without wrap, rows retain their width and the marker column stays fixed.
+  assert.match(styles, /\.diff-review-row \{[^}]*width: max-content/);
+  assert.match(styles, /\.diff-review-row code \{[^}]*white-space: pre/);
+  assert.match(styles, /\.diff-review-prefix \{ flex: 0 0 20px/);
 
   // The wrap control is offered for the diff as well as the source, never for a
   // rendered preview (markdown, HTML, table), where there are no lines to wrap.
-  assert.match(source, /\(effectiveDisplayMode === "source" \|\| \(effectiveDisplayMode === "diff" && diffLayout === "stacked"\)\) && !isBinary/);
+  assert.match(source, /\(effectiveDisplayMode === "source" \|\| effectiveDisplayMode === "diff"\) && !isBinary/);
 });
 
-test("a highlighted diff line keeps the row's line box, wrap and background", () => {
-  const lineCode = source.slice(source.indexOf("function DiffLineCode"), source.indexOf("function DiffView"));
-  assert.notEqual(source.indexOf("function DiffLineCode"), -1);
-  const customStyle = lineCode.slice(lineCode.indexOf("customStyle={{"), lineCode.indexOf("}}", lineCode.indexOf("customStyle={{")));
-  // The theme's <pre> rules land on the inline wrapper: vs draws a border, both
-  // set their own font and `white-space: pre`, which grew every row by a pixel
-  // or two and kept a wrapped long line on one row.
-  for (const rule of [/border: 0/, /fontFamily: "inherit"/, /lineHeight: "inherit"/, /whiteSpace: "inherit"/]) {
-    assert.match(customStyle, rule);
+test("a highlighted diff line keeps the row's line box, wrap and background", async () => {
+  const diffView = await readFile(new URL("./DiffReview.tsx", import.meta.url), "utf8");
+  const start = diffView.indexOf("const highlighted = useMemo(");
+  assert.notEqual(start, -1);
+  const statement = diffView.slice(start, diffView.indexOf("  const positions", start));
+  const { outputText } = ts.transpileModule(`${statement}\nreturn highlighted;`, { compilerOptions: { jsx: ts.JsxEmit.React } });
+  const render = new Function("React", "useMemo", "lines", "tokens", "isDark", "vs", "vscDarkPlus", outputText);
+  const tokens = new Map([[0, [{ text: "const", classes: ["token", "keyword"] }]]]);
+
+  // Inline tokens take only token colors, so theme wrapper styles cannot change row layout.
+  for (const isDark of [false, true]) {
+    const theme = { keyword: { color: "blue" }, 'pre[class*="language-"]': { backgroundColor: "white", border: "1px solid" } };
+    const [[token]] = render(React, (calculate) => calculate(), [{ text: "const" }], tokens, isDark, theme, theme);
+    assert.equal(token.type, "span");
+    assert.equal(token.props.children, "const");
+    assert.deepEqual(token.props.style, { color: "blue" });
   }
-  // vs colors <pre> with backgroundColor: the shorthand beside it left a white
-  // box behind each line after a dark-to-light switch (as #1060 in the source view).
-  assert.match(customStyle, /backgroundColor: "transparent"/);
-  assert.doesNotMatch(customStyle, /\bbackground:/);
-  // The code span's own white-space comes from the highlighter.
-  assert.match(lineCode, /wrapLongLines=\{wrapLines\}/);
-  // Unrelated renders reuse the tokens instead of running Prism on every line.
-  assert.match(source, /const DiffLineCode = memo\(function DiffLineCode/);
-  assert.match(source, /const MemoizedDiffView = memo\(DiffView\);/);
+
+  assert.match(diffView, /<code>\{line\.text \? highlighted\[index\] : "\\u00a0"\}<\/code>/);
+  assert.match(diffView, /const tokens = useMemo\(\(\) => highlightReviewLines\(/);
 });
 
 test("partly loaded HTML previews up to the HTML cap; partly loaded markdown does not", () => {
@@ -155,7 +159,7 @@ test("the source gutter stays pinned only in highlighted views", () => {
   ).map((node) => node.getText(file)).join("\n");
   const { outputText } = ts.transpileModule(`
     ${declarations("sourceLineClassName")}
-    return (data, displayMode, hasGitDiff = false, isDeletedDiff = false, wrapLines = false, filePath = "/tmp/file.txt", targetLines = undefined) => {
+    return (data, displayMode, hasGitDiff = false, isDiffOnly = false, wrapLines = false, filePath = "/tmp/file.txt", draft = null, targetLines = undefined) => {
       const isDelimitedTablePath = (path) => /\.(csv|tsv)$/i.test(path);
       const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;
       const HTML_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;

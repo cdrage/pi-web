@@ -35,6 +35,9 @@ import { isDelimitedTablePath } from "@/lib/delimited-table";
 import { FrontmatterCard } from "./FrontmatterCard";
 import { MentionIcon } from "./SidebarIcons";
 import { DiffReview } from "./DiffReview";
+import { FileEditor, FileEditActions } from "./FileEditor";
+import { useFileDraft } from "@/hooks/useFileDraft";
+import { onFileSaved, requestFileClose, startFileEdit } from "@/lib/file-edit-store";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 import { useI18n } from "@/hooks/useI18n";
 import {
@@ -1132,8 +1135,10 @@ function TextFileViewer({
   const { isDark } = useTheme();
   const { t } = useI18n();
   const [data, setData] = useState<FileData | null>(null);
+  const draft = useFileDraft(filePath);
+  const [editLoading, setEditLoading] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
-  const [gitDiffLoading, setGitDiffLoading] = useState(false);
   const [gitDiffResolved, setGitDiffResolved] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -1242,10 +1247,8 @@ function TextFileViewer({
 
   const fetchGitDiff = useCallback(async (targetPath: string) => {
     const requestId = ++gitDiffRequestRef.current;
-    setGitDiffLoading(true);
     if (!cwd) {
       setGitDiff(null);
-      setGitDiffLoading(false);
       setGitDiffResolved(true);
       return;
     }
@@ -1260,11 +1263,29 @@ function TextFileViewer({
       if (requestId === gitDiffRequestRef.current) setGitDiff(null);
     } finally {
       if (requestId === gitDiffRequestRef.current) {
-        setGitDiffLoading(false);
         setGitDiffResolved(true);
       }
     }
   }, [cwd]);
+
+  useEffect(() => onFileSaved((savedPath) => {
+    if (savedPath === filePath) {
+      void fetchContent(filePath);
+      void fetchGitDiff(filePath);
+    }
+  }), [filePath, fetchContent, fetchGitDiff]);
+
+  async function editFile(line = 1) {
+    setEditLoading(true);
+    setEditError(null);
+    try {
+      await startFileEdit(filePath, line);
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : t("files.editor.loadError"));
+    } finally {
+      setEditLoading(false);
+    }
+  }
 
   // Reset and load the file itself when its identity changes. Live watching is
   // managed separately so pausing it never clears the displayed content.
@@ -1400,7 +1421,7 @@ function TextFileViewer({
   }, [needsHtmlFull, data, filePath, sourceSessionId]);
 
   const hasGitDiff = gitDiff?.supported === true && typeof gitDiff.patch === "string";
-  const isDeletedDiff = hasGitDiff && gitDiff.status === "deleted";
+  const isDiffOnly = hasGitDiff && (gitDiff.status === "deleted" || gitDiff.submodule === true);
   const review = useCodeReview(cwd ?? "", filePath, gitDiff?.patch ?? "", gitRefreshKey);
   // Keep the review view available while old comments leave the draft.
   const hasReviewView = hasGitDiff || review.state.comments.length > 0
@@ -1437,15 +1458,15 @@ function TextFileViewer({
   const hasPreview = isDelimitedTable || (isHtml
     ? !!data && (!data.truncated || data.size <= HTML_PREVIEW_MAX_BYTES)
     : isMarkdown && !data?.truncated);
-  const effectiveDisplayMode = isDeletedDiff ? "diff" : displayMode;
+  const effectiveDisplayMode = draft ? "source" : isDiffOnly ? "diff" : displayMode;
   const rawHtml = data?.truncated ? htmlFull?.text : viewerContent;
   const htmlPreview = useMemo(
     () => isHtml && effectiveDisplayMode === "preview" ? injectSandboxedHtmlPolyfill(rawHtml ?? "") : "",
     [isHtml, effectiveDisplayMode, rawHtml],
   );
   // A partly loaded HTML file previews whole, so Load more belongs to its source view.
-  const showLoadMore = !!data?.truncated && !(isHtml && effectiveDisplayMode === "preview");
-  const useLightweightSource = sourceLines.length > SOURCE_HIGHLIGHT_MAX_LINES
+  const showLoadMore = !draft && !!data?.truncated && !(isHtml && effectiveDisplayMode === "preview");
+  const useLightweightSource = !draft && sourceLines.length > SOURCE_HIGHLIGHT_MAX_LINES
     && !(effectiveDisplayMode === "diff" && hasGitDiff)
     && !(effectiveDisplayMode === "preview" && hasPreview);
   // react-syntax-highlighter rebuilds every token element on each render, which
@@ -1569,8 +1590,13 @@ function TextFileViewer({
   }, [displayMode, mentionLineRange, onMentionLines]);
 
   useEffect(() => {
-    if (!scrollRestorePendingRef.current || loading) return;
-    if (error && !isDeletedDiff && displayMode !== "diff") return;
+    if (!scrollRestorePendingRef.current || (loading && effectiveDisplayMode !== "diff")) {
+      return;
+    }
+    if (effectiveDisplayMode === "diff" && !gitDiffResolved) {
+      return;
+    }
+    if (error && !isDiffOnly && displayMode !== "diff") return;
     if (requestedInitialDisplayMode === "diff" && !gitDiffResolved) return;
     if (requestedInitialDisplayMode === "diff" && hasGitDiff && displayMode !== "diff") return;
 
@@ -1600,7 +1626,7 @@ function TextFileViewer({
     gitDiffResolved,
     hasGitDiff,
     isBinary,
-    isDeletedDiff,
+    isDiffOnly,
     loading,
     requestedInitialDisplayMode,
     targetLines,
@@ -1682,7 +1708,8 @@ function TextFileViewer({
     };
   }, [cwd, filePath, hasOpenFile, sourceSessionId]);
 
-  if (loading || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !data)) {
+  // Source and diff load independently. A ready patch needs no source response.
+  if (loading && effectiveDisplayMode !== "diff") {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 13 }}>
         {t("i18n.loading")}
@@ -1690,7 +1717,7 @@ function TextFileViewer({
     );
   }
 
-  if (error && !isDeletedDiff && displayMode !== "diff") {
+  if (error && !draft && !isDiffOnly && displayMode !== "diff") {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "#f87171", fontSize: 13 }}>
         {error}
@@ -1698,21 +1725,21 @@ function TextFileViewer({
     );
   }
 
-  if (!data && !isDeletedDiff && displayMode !== "diff") return null;
+  if (!data && !draft && !isDiffOnly && displayMode !== "diff") return null;
 
   const content = viewerContent;
   const lines = sourceLines;
-  const displayModes: DisplayMode[] = isDeletedDiff
+  const displayModes: DisplayMode[] = isDiffOnly && !draft
     ? ["diff"]
     : [
         "source",
         ...(hasPreview ? ["preview" as const] : []),
         ...(hasReviewView ? ["diff" as const] : []),
       ];
-  const metadata = isDeletedDiff
-    ? t("files.deleted")
+  const metadata = isDiffOnly
+    ? t(gitDiff.submodule ? "files.submodule" : "files.deleted")
     : !data
-      ? t("review.noChanges")
+      ? loading ? t("i18n.loading") : error ?? ""
       : isBinary
         ? `${t("files.binary")} · ${formatSize(data.size)}`
         : `${language} · ${lines.length} lines · ${formatSize(data.size)}`;
@@ -1738,7 +1765,7 @@ function TextFileViewer({
         </span>
 
         <span className="file-viewer-meta" title={metadata}>{metadata}</span>
-        {!isDeletedDiff && (
+        {!isDiffOnly && (
           <span
             title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
             aria-label={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
@@ -1759,7 +1786,7 @@ function TextFileViewer({
                   <button
                     key={mode}
                     type="button"
-                    onClick={() => updateDisplayMode(mode)}
+                    onClick={() => requestFileClose(filePath, () => updateDisplayMode(mode))}
                     title={mode === "diff" ? t("i18n.compareHead") : undefined}
                     aria-pressed={active}
                     className="file-viewer-mode-button"
@@ -1776,6 +1803,7 @@ function TextFileViewer({
           )}
 
           <div className="file-viewer-actions">
+            {draft ? <FileEditActions filePath={filePath} onClose={() => contentRef.current?.focus()} /> : <>
             {(onAtMention || onMentionLines) && (
               <button
                 type="button"
@@ -1802,7 +1830,7 @@ function TextFileViewer({
                 <MentionIcon size={14} />
               </button>
             )}
-            {/* A split diff always wraps (see SplitDiffView): no wrap choice to offer there. */}
+            </>}
             {(effectiveDisplayMode === "source" || effectiveDisplayMode === "diff") && !isBinary && (
               <>
                 <button
@@ -1828,7 +1856,7 @@ function TextFileViewer({
             )}
           </div>
 
-          {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
+          {!draft && !isDiffOnly && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
         </div>
       </div>
 
@@ -1862,23 +1890,51 @@ function TextFileViewer({
         </div>
       )}
 
+      {(editLoading || editError || draft?.error) && <p className="file-editor-error" role={editError || draft?.error ? "alert" : "status"}>{draft?.error ?? editError ?? t("i18n.loading")}</p>}
+
       {/* Content area */}
       <div
         ref={contentRef}
         className="file-viewer-content"
+        tabIndex={effectiveDisplayMode === "source" ? 0 : undefined}
+        title={effectiveDisplayMode === "source" && !draft ? t("files.editor.editHint") : undefined}
+        onClick={(event) => {
+          if (effectiveDisplayMode !== "source" || draft || editLoading || !data || error || window.getSelection()?.isCollapsed === false) {
+            return;
+          }
+          const line = closestSourceLine(event.target as Node);
+          if (line && (event.target as Element).closest(".file-source-line-content")) {
+            void editFile(Number(line.dataset.lineNumber));
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.target === event.currentTarget && effectiveDisplayMode === "source" && !draft && data && !error && event.key === "Enter") {
+            event.preventDefault();
+            void editFile();
+          }
+        }}
         onScroll={(event) => {
           viewerStateRef.current.scrollTop = event.currentTarget.scrollTop;
           viewerStateRef.current.scrollLeft = event.currentTarget.scrollLeft;
         }}
         style={{ flex: 1, overflow: "auto", background: "var(--bg)", paddingBottom: showLoadMore ? 48 : undefined }}
       >
-        {effectiveDisplayMode === "diff" && hasReviewView ? (
+        {draft ? <FileEditor filePath={filePath} language={language} wrapLines={wrapLines} onClose={() => contentRef.current?.focus()} /> : effectiveDisplayMode === "diff" && !gitDiffResolved ? (
+          <div role="status" style={{ padding: 24, color: "var(--text-dim)", fontSize: 12 }}>
+            {t("i18n.loading")}
+          </div>
+        ) : effectiveDisplayMode === "diff" && hasReviewView ? (
           <DiffReview
             patch={gitDiff?.patch ?? ""}
             filePath={filePath}
+            wrapLines={wrapLines}
             review={review}
             onAddReview={onAddReview}
             onOpenDiff={onOpenDiff}
+            onEditLine={isDiffOnly || isBinary ? undefined : (line) => {
+              updateDisplayMode("source");
+              void editFile(line);
+            }}
           />
         ) : isHtml && effectiveDisplayMode === "preview" && data?.truncated && !htmlFull?.text ? (
           <div style={{ padding: 24, color: "var(--text-dim)", fontSize: 12 }}>

@@ -61,16 +61,22 @@
 - An opaque-origin iframe's `localStorage` and `sessionStorage` getters throw `SecurityError`. The shim replaces each unavailable store with a separate in-memory store (methods and named properties), leaving usable native storage untouched. It is not a native `Storage` instance, does not emit `storage` events, is not persistent and does not synchronize across documents: reloading or remounting a preview starts empty, including after switching to Source and back. Do not grant the iframe the host's origin or storage to make it persistent.
 
 ## Source view languages
-- `/api/files ?type=read` names a file's language by its extension (`EXT_TO_LANGUAGE` in the route). `FileViewer` hands it to Prism as is, and a name Prism lacks renders plain with no error, so every value but `text`, `pdf` and `word` must be a language `refractor/all` registers (`app/api/files/language-route.test.mjs`). `html` and `markdown` also turn on Preview and make it the default, so a template that is not a page (`.vue`, `.svelte`, `.astro`) takes `markup`. `.m` stays `text`: Objective-C and MATLAB both use it widely, and either grammar miscolors the other (MATLAB's `%` comments come out as operators); `.mm` is Objective-C++ only. `.conf` stays `text` as well: nginx, Apache and tmux configs are not INI (`.cfg` and `.ini` are). Past 1,000 loaded lines the source view is not highlighted at all (`SOURCE_HIGHLIGHT_MAX_LINES`, #469).
+- `/api/files ?type=read` names a file's language by its extension (`EXT_TO_LANGUAGE` in `lib/file-language.ts`). `FileViewer` hands it to Prism as is, and a name Prism lacks renders plain with no error, so every value but `text`, `pdf` and `word` must be a language `refractor/all` registers (`app/api/files/language-route.test.mjs`). `html` and `markdown` also turn on Preview and make it the default, so a template that is not a page (`.vue`, `.svelte`, `.astro`) takes `markup`. `.m` stays `text`: Objective-C and MATLAB both use it widely, and either grammar miscolors the other (MATLAB's `%` comments come out as operators); `.mm` is Objective-C++ only. `.conf` stays `text` as well: nginx, Apache and tmux configs are not INI (`.cfg` and `.ini` are). Past 1,000 loaded lines the source view is not highlighted at all (`SOURCE_HIGHLIGHT_MAX_LINES`, #469).
 - A file with no media or document preview whose first 8000 bytes hold a NUL (git's test; a UTF-16 byte order mark exempts it) answers `binary: true` with no content (`readTextPreviewChunk()`, first chunk only), and the viewer shows a notice with a Download button instead of decoded bytes (#1401). Invalid UTF-8 alone stays text, so Latin-1 files and unfamiliar extensions read as before. Opening such a file never downloads it by itself.
 - `type=read` and `type=download` stream a file through `createFileBodyStream()`, which pauses the disk read while the response's queue is full and resumes in `pull()`; a slow client must not make a whole video or archive pile up in memory.
+- `FileEditor` keeps a native textarea above a Prism layer. Both layers share font metrics and one scroll area.
+  `FileViewer` passes the API language. The editor uses `lib/svelte-syntax.ts` for Svelte scripts and template expressions.
+  The lazy loader registers that grammar after markup, CSS, and TypeScript. Drafts above 1,000 lines or 100,000 characters use plain text.
+- `lib/file-language.ts` holds the shared filename map for Source and Diff. Deleted files use their path without a file read.
+  Containerfile and Dockerfile names, dotted suffixes, and extensions use the Docker grammar.
+  JSONC, FMF, SVG, plist, nuspec, Mustache, NSIS, and desktop files also have grammars. SVG previews remain images.
 
 ## Which lines wrap
 - The wrap choice (`wrapLines` in `lib/file-viewer-state.ts`) belongs to the source view and the one-column diff view; a rendered preview (markdown, HTML, table) has no lines, so `FileViewer` offers the button in those two modes only. The diff box follows the source box's width rule (`100%` wrapped, `max-content` not).
 - A file whose reader never pressed the button wraps by its kind: prose (`PROSE_EXTENSIONS` — md, markdown, mdx, mdown, mkd, rst, adoc, txt) opens wrapped and everything else does not. A long prose line is the same sentence going on, so sideways scroll only hides its end; code is read by its columns and indentation, so wrapping it breaks the cue and an editor's habit. `.txt` is on the prose side because it holds prose more often than structure; `.log` is deliberately not — a log line is a column (timestamp, level, message), and wrapping one puts the next line's timestamp where its message was. `wrapsByDefault()` and `resolveInitialWrapLines()` are the only two places knowing that list; the highlighter-language mapping (`EXT_TO_LANGUAGE` in the route, where `txt` and the unknown-extension fallback are both `text`) is deliberately not consulted, because a prose default for `.txt` is a separate call that mapping cannot make.
 - `FileViewerState.wrapLines` is optional: undefined means never chosen and keeps following the kind, a boolean either way is the reader's own and wins. So `openFileTab()` writes no wrap default at all — a tab opened straight into a diff (a Git-changes click) carries an unmade choice, and its markdown diff wraps. Setting `wrapLines: false` there would look the same on a `.ts` and silently veto the rule on a `.md`.
-- The diff view colors each row's text with the file's Prism language (#1587), one line at a time as diff2html does: a line inside a block comment or a template string spread over several lines is colored as code, which only whole-file tokenizing (old and new side) would avoid. It follows the Source view's limits: plain text until the languages load, for `text`, and past `SOURCE_HIGHLIGHT_MAX_LINES` rows. Each line's highlighter is an inline `<span>` that would take the theme's `<pre>` rules (vs's border, a font and `white-space: pre`), so `DiffLineCode` resets them and passes `wrapLongLines`; rows keep their 20.8px line box and the wrap toggle wraps. Lines and the view are memoized on primitive props, so a render for any other reason never runs Prism again; a 651-row diff took about as long to open as the Source view of a 700-line file.
-- The Git diff takes two columns, old beside new, when the viewer's own box is at least `SPLIT_DIFF_MIN_WIDTH` (520px) wide, and one column below that (#1792; `useDiffLayout()` on a `ResizeObserver`, no switch). The box's width decides, not the window's (`useIsMobile()`): a desktop window holds a file panel dragged as narrow as a phone, and two columns there wrapped every line four times. 520px keeps the desktop panel's default width (42% of the window, at least 360px) split. `SplitDiffView` renders the rows `parseUnifiedPatch()` gives the chat's patch cards, as one grid of two `minmax(0, 1fr)` columns so a line stays level with its neighbour, with the one-column view's colours, folding (`collapseDiff()`, 3 lines of context) and Prism highlighting (its row budget counts both sides). Its lines always wrap, as the patch cards' do, so the wrap button is not offered there: unwrapped, a column had to be as wide as the longest line on either side, and in a panel narrower than one long line the new side sat wholly off screen. Its gutters are not pinned: a pinned right gutter would slide over the left column.
+- `DiffReview` uses the file language and tokenizes each hunk's old and new code separately. Omitted context resets grammar state.
+  Inline tokens preserve row layout. Hunks above 100,000 characters use plain text. The wrap button controls the review rows.
 - `components/FileViewer.test.mjs` pins both branches of the diff's wrap styles and the button's mode condition; `lib/file-viewer-state.test.mjs` pins the kind rule (txt in, log out) and that an explicit choice beats it in either direction.
 
 ## CSV/TSV files open as a table
@@ -80,21 +86,57 @@
 - Large files arrive in 256 KB chunks with "Load more". The table shows a loaded prefix too (`complete: false`): its last record is dropped unless a line break outside quotes ends it, so a record cut mid-field never shows; it appears once the next chunk loads. Markdown and HTML keep their preview off while truncated.
 - Rows have one fixed height and only those around the viewport are rendered (`visibleRowRange()`, the SessionTree approach; no virtualization library). The table scrolls inside the viewer's own content box (`scrollRef`), so its scroll position is saved and restored like the source view's; it reads the box in a passive effect because the parent's ref is not attached yet in the child's layout effects. Column widths come from up to 500 sampled rows, clamped to 64–420 px; a cell ellipsizes and its full value is its tooltip. Gutter and header use `--bg-panel`, opaque, so columns scrolling under the sticky strips never show through.
 
+## Edits in Source
+
+- A click on Source text opens the file editor at that line. Save and Close editor stay in the file toolbar.
+- Save and Close editor use the viewer's icon buttons, with accessible labels and tooltips.
+- The Source wrap button also controls the editor. Soft wrap preserves file text and the tab's wrap preference.
+- Each gutter number follows its logical line's visual height. A resize observer updates those heights after panel or font changes.
+- `lib/file-edit-store.ts` keeps drafts by absolute path for the page lifetime. Tab switches, workspace switches, and panel hides preserve drafts.
+- Dirty tabs show a dot. Tab close, mode changes, and Close editor use one Save, Discard, Cancel dialog.
+- `FileEditDialog` uses a native modal for focus containment. Browser reload and navigation use the native unsaved-changes prompt.
+- The browser cannot save during unload. The user must cancel navigation and save through the editor.
+- Save refreshes the source, patch, review catalog, and explorer. A failed save preserves the draft and keeps the close dialog open.
+- `GET /api/files/<path>?type=edit` returns complete UTF-8 text and a SHA-256 revision. `PUT` requires that revision and the new content.
+- Edit reads and writes use allowed roots. Session references grant read-only access and never authorize edits.
+- `lib/file-edit.ts` refuses symbolic files, nonregular files, invalid UTF-8, NUL bytes, and files above 1 MiB.
+- Save stages a complete replacement beside the file and preserves its permission bits. It checks authorization and content again before rename.
+- A revision conflict preserves the external file and the draft. No overwrite action bypasses that conflict.
+- The editor uses the complete file with a gutter of line numbers. Diff stays read-only and supports review comments.
+- The editor normalizes line breaks for the textarea. Save restores the original line ending style, such as CRLF.
+
 ## Code review drafts
 
+- Tracked text diffs use Git's patch output limit of 1 MiB, independent of the source preview limit.
+  A small deletion in a file above 256 KiB still appears. Synthetic patches for new files retain the source size limit.
 - The Diff tab uses `components/DiffReview.tsx`. It supports comments on lines, ranges, and files.
+- The Diff tab shows Loading until its first diff request completes. Only a resolved diff can show the empty state.
+  A ready patch appears before the source read completes. Refreshes retain the current patch until the replacement arrives.
+- Source and Diff share the tab's word wrap preference and toolbar button. Wrapped diff rows keep one gutter per source line.
+- The pencil beside a current line opens Source in edit mode at that line. Deleted lines have no edit action.
+  Line numbers still select comments. The action uses the existing file editor and its save conflict checks.
+  The editor centers the target line and highlights its code and gutter number without text selection.
+- Submodule directories show Git's short commit-pointer diff. They support review comments but offer no Source, edit, or download action.
+  Git's `diff.submodule` preference cannot replace this patch with a log. An absent diff disables Comment on file.
+- `lib/review-syntax.ts` tokenizes each hunk's old and new source separately, without diff prefixes. Context uses the new side.
+  Token classes survive line breaks. Each hunk resets syntax state because omitted source is unknown.
+  The review uses the shared lazy Prism loader, Svelte grammar, and light or dark syntax palette. Diff backgrounds remain visible.
+  Token elements stay cached across selections and comment edits. Unknown languages, grammar errors, and hunks above 100,000 characters use plain text.
 - Previous and Next use the changed-file order from `useCodeReview`. Each button stops at its list boundary.
 - The toolbar shows a file-comment action and search. Saved comments reveal the comment count and chat export.
-- Line selection reveals an inline comment action below the range. Copy and clear stay in the comments panel.
+- A line number click opens the comment box and moves focus there. Shift-click extends the range and preserves its text. Copy and clear stay in the comments panel.
+- The selection count sits beside the comment actions as muted text. The textarea starts at the top of the editor.
 - Reviewed marks from older drafts stay in storage. The interface no longer exposes that flag.
 - `hooks/useCodeReview.ts` connects the review store to the existing Git APIs through `lib/code-review-client.ts`. File access rules stay at those APIs.
 - `lib/code-review-store.ts` saves drafts in browser localStorage per repository root. Worktrees have separate roots. Drafts survive file switches and page reloads.
 - Each comment keeps its original code, old and new line ranges, and patch identity. A changed or absent patch removes its saved comments.
 - A live patch update clears the selection and closes the comment editor. Comments on unchanged files remain in the draft.
-- Export reads fresh patches for every comment. A compact numbered prompt uses file and line references. Deleted lines carry an `OLD` label.
+- Export reads fresh patches for every comment. A compact numbered prompt uses file and line references.
+- Selections with deleted lines include their captured diff below the `OLD` anchor. Current-only selections keep the compact format.
+- Captured code uses a fence longer than its embedded backticks. Its indentation follows the numbered item, including two-digit numbers.
 - Export discards obsolete comments before it formats the prompt. Failed diff requests preserve saved comments.
 - The chat export uses paths relative to the destination's cwd, or absolute paths outside it.
-- Mouse clicks select lines. Shift-click selects a range within one hunk. A local Escape consumes the event before the global agent-stop handler.
+- Line number clicks select lines. Shift-click selects a range within one hunk. A local Escape consumes the event before the global agent-stop handler.
 
 ## Web password throttling
 - `lib/auth-throttle.ts` is deliberately global, not per-IP (its header says why). Failures double the delay (1 s → 60 s cap) for everyone; a success or 5 idle minutes resets it. The reset window must stay longer than the max delay, or waiting out one block restarts the burst.
