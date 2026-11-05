@@ -52,7 +52,24 @@ Pi Web 会把 checkout 放在：
 /Users/alex/Documents/Workspace/pi-web-worktrees/codex-worktree-help
 ```
 
-如果这个 branch 已存在，Pi Web 会为它添加 worktree。如果 branch 不存在，Pi Web 会从当前 `HEAD` 创建这个 branch。
+Pi Web 会复用已存在的本地 branch。如果只有本地缓存的 `origin/<branch>`，新建的本地 branch 会跟踪它。
+
+对于新 branch，Pi Web 按以下顺序选择第一个可用的基点：
+
+1. 最新的 `upstream/main`。
+2. 最新的 `origin/main`。
+3. 本地 `main`。
+4. 所选 checkout 的 `HEAD`。
+
+Pi Web 按这个顺序访问已配置的 remote，并在创建前 fetch `main`。连接或 fetch 失败时，创建会停止。
+
+新的 feature branch 不会跟踪基点分支。隔离的 subagent 使用父 checkout 已提交的 `HEAD`，不会 fetch。
+
+第一次 push 时设置目标分支：
+
+```bash
+git push --set-upstream origin <branch>
+```
 
 ## 删除 Worktree
 

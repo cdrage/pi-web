@@ -63,7 +63,7 @@ async function git(cwd: string, args: string[], timeoutMs = 10_000): Promise<str
     maxBuffer: 1024 * 1024,
     // Pin the message locale so error-text matching (e.g. the dirty-worktree
     // detection in the DELETE route) works regardless of system language.
-    env: projectGitEnvironment(),
+    env: { ...projectGitEnvironment(), GIT_TERMINAL_PROMPT: "0" },
   });
   return stdout.trim();
 }
@@ -388,7 +388,70 @@ export class WorktreeBranchInUseError extends Error {
   }
 }
 
-export async function addWorktree(cwd: string, branch: string): Promise<{ path: string; branch: string }> {
+const WORKTREE_BASE_REMOTES = ["upstream", "origin"] as const;
+const MAIN_BRANCH_REF = "refs/heads/main";
+const WORKTREE_FETCH_TIMEOUT_MS = 60_000;
+
+async function hasGitRef(cwd: string, ref: string): Promise<boolean> {
+  try {
+    await git(cwd, ["rev-parse", "--verify", "--quiet", ref]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function getWorktreeBase(cwd: string): Promise<string> {
+  const remotes = new Set((await git(cwd, ["remote"])).split("\n"));
+  for (const remote of WORKTREE_BASE_REMOTES) {
+    if (!remotes.has(remote)) {
+      continue;
+    }
+
+    const ref = `refs/remotes/${remote}/main`;
+    try {
+      // Query the server because a cached main can be stale or absent.
+      const remoteHead = await git(cwd, ["ls-remote", "--heads", remote, MAIN_BRANCH_REF], WORKTREE_FETCH_TIMEOUT_MS);
+      if (!remoteHead) {
+        continue;
+      }
+      await git(cwd, [
+        "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+        remote, `+${MAIN_BRANCH_REF}:${ref}`,
+      ], WORKTREE_FETCH_TIMEOUT_MS);
+    } catch (error) {
+      throw new Error(`Cannot update ${remote}/main: ${extractGitError(error)}`);
+    }
+    return ref;
+  }
+
+  return await hasGitRef(cwd, MAIN_BRANCH_REF) ? MAIN_BRANCH_REF : "HEAD";
+}
+
+async function getWorktreeStart(
+  cwd: string,
+  branch: string,
+  fromCurrentBranch: boolean,
+): Promise<{ ref: string; track: boolean }> {
+  // Isolated subagents need their parent's committed work, even in a linked checkout.
+  if (fromCurrentBranch) {
+    return { ref: await git(cwd, ["rev-parse", "HEAD"]), track: false };
+  }
+
+  const remoteRef = `refs/remotes/origin/${branch}`;
+  if (await hasGitRef(cwd, remoteRef)) {
+    return { ref: remoteRef, track: true };
+  }
+
+  const base = await getWorktreeBase(cwd);
+  return { ref: await git(cwd, ["rev-parse", base]), track: false };
+}
+
+export async function addWorktree(
+  cwd: string,
+  branch: string,
+  options: { fromCurrentBranch?: boolean } = {},
+): Promise<{ path: string; branch: string }> {
   const trimmed = branch.trim();
   if (!trimmed) throw new Error("Branch name is required");
 
@@ -408,16 +471,8 @@ export async function addWorktree(cwd: string, branch: string): Promise<{ path: 
   }
   mkdirSync(baseDir, { recursive: true });
 
-  // Reuse the branch if it already exists, otherwise create it (from the
-  // already-fetched remote tip when available, else local HEAD). We do not
-  // fetch here: worktree creation must stay a local, offline-safe operation.
-  let branchExists = false;
-  try {
-    await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${trimmed}`]);
-    branchExists = true;
-  } catch {
-    branchExists = false;
-  }
+  // Reuse local branches without a fetch so their commits and configuration stay intact.
+  const branchExists = await hasGitRef(repoRoot, `refs/heads/${trimmed}`);
 
   try {
     // Large repos (30k+ files) can take minutes to checkout.
@@ -425,18 +480,12 @@ export async function addWorktree(cwd: string, branch: string): Promise<{ path: 
     if (branchExists) {
       await git(repoRoot, ["worktree", "add", "--", worktreePath, trimmed], WORKTREE_TIMEOUT);
     } else {
-      // New branch: prefer the remote-tracking tip (refs/remotes/origin/<branch>)
-      // over local HEAD when the user already fetched it; fall back to HEAD.
-      let startFrom: string | undefined;
-      try {
-        await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${trimmed}`]);
-        startFrom = `refs/remotes/origin/${trimmed}`;
-      } catch {
-        startFrom = undefined;
-      }
-      const addArgs = ["worktree", "add", "-b", trimmed, "--", worktreePath];
-      if (startFrom) addArgs.push(startFrom);
-      await git(repoRoot, addArgs, WORKTREE_TIMEOUT);
+      const start = await getWorktreeStart(cwd, trimmed, options.fromCurrentBranch === true);
+      // Only an existing same-name remote branch becomes the tracking target.
+      await git(repoRoot, [
+        "worktree", "add", "-b", trimmed, start.track ? "--track" : "--no-track",
+        "--", worktreePath, start.ref,
+      ], WORKTREE_TIMEOUT);
     }
   } catch (error) {
     throw new Error(extractGitError(error));

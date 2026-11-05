@@ -52,7 +52,24 @@ and you create branch `codex/worktree-help`, the worktree is created under:
 /Users/alex/Documents/Workspace/pi-web-worktrees/codex-worktree-help
 ```
 
-If the branch already exists, Pi Web adds a worktree for that branch. If it does not exist, Pi Web creates the branch from the current `HEAD`.
+Pi Web reuses an existing local branch. If only a cached `origin/<branch>` exists, the new local branch tracks it.
+
+For a new branch, Pi Web selects the first available base:
+
+1. Fresh `upstream/main`.
+2. Fresh `origin/main`.
+3. Local `main`.
+4. The selected checkout's `HEAD`.
+
+Pi Web contacts configured remotes in that order and fetches `main` before creation. A connection or fetch error stops creation.
+
+New feature branches do not track their base branch. Isolated subagents use their parent checkout's committed `HEAD` without a fetch.
+
+Set the destination on the first push:
+
+```bash
+git push --set-upstream origin <branch>
+```
 
 ## Removing a Worktree
 
