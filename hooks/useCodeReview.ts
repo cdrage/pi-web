@@ -18,20 +18,21 @@ const serverSnapshot = () => EMPTY_REVIEW;
 
 interface ReviewCatalog {
   cwd: string;
+  commit?: string;
   root: string;
   filePaths: string[];
 }
 
-export function useCodeReview(cwd: string, filePath: string, patch: string, refreshKey = 0) {
+export function useCodeReview(cwd: string, filePath: string, patch: string, refreshKey = 0, commit?: string) {
   const [catalog, setCatalog] = useState<ReviewCatalog | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [patchError, setPatchError] = useState<string | null>(null);
   const [focusRevision, setFocusRevision] = useState(0);
-  const ready = catalog?.cwd === cwd;
+  const ready = catalog?.cwd === cwd && catalog?.commit === commit;
   const reviewCwd = ready ? catalog.root : cwd;
 
-  const subscribe = useCallback((listener: () => void) => subscribeReview(reviewCwd, listener), [reviewCwd]);
-  const readSnapshot = useCallback(() => getReview(reviewCwd), [reviewCwd]);
+  const subscribe = useCallback((listener: () => void) => subscribeReview(reviewCwd, listener, commit), [reviewCwd, commit]);
+  const readSnapshot = useCallback(() => getReview(reviewCwd, commit), [reviewCwd, commit]);
   const state = useSyncExternalStore(subscribe, readSnapshot, serverSnapshot);
   const pathsKey = JSON.stringify([...new Set([
     ...state.comments.map((comment) => comment.target.filePath),
@@ -50,15 +51,16 @@ export function useCodeReview(cwd: string, filePath: string, patch: string, refr
 
     const controller = new AbortController();
 
-    void loadReviewStatus(cwd, controller.signal).then((status) => {
+    void loadReviewStatus(cwd, controller.signal, commit).then((status) => {
       if (controller.signal.aborted) {
         return;
       }
 
-      // A repository root shares drafts across its subfolders and isolates worktrees.
+      // Worktree drafts share the root. Commit drafts keep the selected history folder.
       setCatalog({
         cwd,
-        root: status.repositoryRoot ?? cwd,
+        commit,
+        root: commit ? cwd : status.repositoryRoot ?? cwd,
         filePaths: status.isGitRepository ? status.files.map((file) => file.filePath) : [],
       });
       setStatusError(null);
@@ -69,7 +71,7 @@ export function useCodeReview(cwd: string, filePath: string, patch: string, refr
     });
 
     return () => controller.abort();
-  }, [cwd, refreshKey, focusRevision]);
+  }, [cwd, refreshKey, focusRevision, commit]);
 
   useEffect(() => {
     if (!ready) {
@@ -79,9 +81,9 @@ export function useCodeReview(cwd: string, filePath: string, patch: string, refr
     const controller = new AbortController();
     const paths = JSON.parse(pathsKey) as string[];
 
-    void loadReviewPatches(reviewCwd, paths, controller.signal).then((patches) => {
+    void loadReviewPatches(reviewCwd, paths, controller.signal, commit).then((patches) => {
       if (!controller.signal.aborted) {
-        pruneReview(reviewCwd, patches);
+        pruneReview(reviewCwd, patches, commit);
         setPatchError(null);
       }
     }).catch((error: unknown) => {
@@ -91,31 +93,31 @@ export function useCodeReview(cwd: string, filePath: string, patch: string, refr
     });
 
     return () => controller.abort();
-  }, [ready, reviewCwd, pathsKey, filePath, patch, refreshKey, focusRevision]);
+  }, [ready, reviewCwd, pathsKey, filePath, patch, refreshKey, focusRevision, commit]);
 
   const save = useCallback((target: ReviewTarget, body: string, id?: string) => {
     if (ready) {
-      saveComment(reviewCwd, target, body, id);
+      saveComment(reviewCwd, target, body, id, commit);
     }
-  }, [ready, reviewCwd]);
+  }, [ready, reviewCwd, commit]);
 
-  const remove = useCallback((id: string) => deleteComment(reviewCwd, id), [reviewCwd]);
-  const clear = useCallback(() => clearReview(reviewCwd), [reviewCwd]);
+  const remove = useCallback((id: string) => deleteComment(reviewCwd, id, commit), [reviewCwd, commit]);
+  const clear = useCallback(() => clearReview(reviewCwd, commit), [reviewCwd, commit]);
 
   const exportReview = useCallback(async (cwd = reviewCwd) => {
     // Refresh every target before export so changed files leave no old comments.
-    const review = getReview(reviewCwd);
+    const review = getReview(reviewCwd, commit);
     const paths = review.comments.map((comment) => comment.target.filePath);
-    const patches = await loadReviewPatches(reviewCwd, paths);
-    return formatReview(pruneReview(reviewCwd, patches), patches, cwd);
-  }, [reviewCwd]);
+    const patches = await loadReviewPatches(reviewCwd, paths, undefined, commit);
+    return formatReview(pruneReview(reviewCwd, patches, commit), patches, cwd, commit);
+  }, [reviewCwd, commit]);
 
   return {
     cwd: reviewCwd,
     filePaths: ready ? catalog.filePaths : [],
     state,
     ready,
-    error: statusError ?? patchError ?? reviewError(reviewCwd),
+    error: statusError ?? patchError ?? reviewError(reviewCwd, commit),
     saveComment: save,
     deleteComment: remove,
     clearReview: clear,

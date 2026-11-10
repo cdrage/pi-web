@@ -19,6 +19,16 @@ Do not run `next build` with the development server. The build can disrupt the d
 
 ## Review and terminal
 
+Git history lists commits from the local checkout's current branch.
+
+1. Select **Git history** in the toolbar.
+2. Select a commit.
+3. Select a changed file.
+4. Select line numbers and add comments.
+5. Select **Add to chat** or **Add to chat & send**.
+
+Commit comments persist separately from worktree comments. The exported prompt includes the commit SHA and selected code.
+
 1. Open a changed file in **Diff** mode.
 2. Select a line number.
 3. For a range, Shift-click another line in the same hunk.

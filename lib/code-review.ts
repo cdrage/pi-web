@@ -190,18 +190,18 @@ function targetAnchor(target: ReviewTarget, cwd: string): string {
   return current ?? inlineCode(path);
 }
 
-function deletedCode(target: ReviewTarget, indent: string): string {
-  if (target.oldStart === null || !target.code) {
+function targetCode(target: ReviewTarget, indent: string, commit?: string): string {
+  if ((!commit && target.oldStart === null) || !target.code) {
     return "";
   }
 
-  // Deleted lines are absent from the working file, so the prompt carries them.
+  // Historical and deleted lines can differ from the worktree, so the prompt carries them.
   const fence = codeMarker(target.code, MIN_FENCE_LENGTH);
   const code = target.code.split("\n").map((line) => `${indent}${line}`).join("\n");
   return `\n\n${indent}${fence}diff\n${code}\n${indent}${fence}`;
 }
 
-export function formatReview(state: ReviewState, currentPatches: Record<string, string | null>, cwd: string): string {
+export function formatReview(state: ReviewState, currentPatches: Record<string, string | null>, cwd: string, commit?: string): string {
   const items: string[] = [];
   for (const comment of state.comments) {
     const { target } = comment;
@@ -211,9 +211,10 @@ export function formatReview(state: ReviewState, currentPatches: Record<string, 
 
     const body = comment.body.trim().replace(/[\r\n]+/g, " ");
     const prefix = `${items.length + 1}. `;
-    const code = deletedCode(target, " ".repeat(prefix.length));
+    const code = targetCode(target, " ".repeat(prefix.length), commit);
     items.push(`${prefix}${targetAnchor(target, cwd)} - ${body}${code}`);
   }
 
-  return items.length ? `${REVIEW_PROMPT_HEADER}\n\n${items.join("\n")}` : "";
+  const context = commit ? `\n\nCommit: ${inlineCode(commit)}\nBase: first parent, or the empty tree for an initial commit.\nLine numbers refer to the commit diff.` : "";
+  return items.length ? `${REVIEW_PROMPT_HEADER}${context}\n\n${items.join("\n")}` : "";
 }

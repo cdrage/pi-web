@@ -68,7 +68,7 @@ export function FileEditor({ filePath, language, wrapLines, onClose }: { filePat
   const codeRef = useRef<HTMLDivElement>(null);
   const gutterRef = useRef<HTMLPreElement>(null);
   const focusOffset = draft?.focusOffset ?? 0;
-  const focusLine = (draft?.savedText ?? "").slice(0, focusOffset).split("\n").length;
+  const focusLine = draft?.focusLine ?? 1;
 
   useEffect(() => {
     const input = inputRef.current;

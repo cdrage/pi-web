@@ -9,8 +9,9 @@ import { ChatWindow } from "./ChatWindow";
 import { NewSessionContextBar, type NewSessionContextControl } from "./NewSessionContextBar";
 import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { FileViewer } from "./FileViewer";
+import { GitHistory } from "./GitHistory";
 import { FileEditDialog } from "./FileEditDialog";
-import { onFileSaved, requestFileClose } from "@/lib/file-edit-store";
+import { onFileSaved, requestFileClose, startFileEdit } from "@/lib/file-edit-store";
 import { TabBar, type Tab } from "./TabBar";
 import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
 import { dropDeletedFileTabs, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, saveParkedFileViewerState, switchFileWorkspace, type ParkedFileWorkspace } from "./file-tab-state";
@@ -25,7 +26,7 @@ import { DebugPanel, DebugPanelBoundary } from "./DebugPanel";
 import { SessionChatPanel } from "./SessionChatPanel";
 import { TerminalDock } from "./TerminalDock";
 import { PreviewCard, PreviewIcon } from "./PreviewCard";
-import { TerminalIcon } from "./SidebarIcons";
+import { HistoryIcon, TerminalIcon } from "./SidebarIcons";
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { appendSideTab, restoreSideTabs, sideTabsKey } from "./side-tab-state";
 import { useTheme } from "@/hooks/useTheme";
@@ -1368,7 +1369,7 @@ export function AppShell() {
   const handleOpenFile = useCallback((
     filePath: string,
     fileName: string,
-    options?: { sourceSessionId?: string | null; modeHint?: "diff"; target?: FileLinkTarget },
+    options?: { sourceSessionId?: string | null; modeHint?: "source" | "diff"; target?: FileLinkTarget },
   ) => {
     const sourceSessionId = options?.sourceSessionId;
     const modeHint = options?.modeHint;
@@ -1421,9 +1422,33 @@ export function AppShell() {
     }
   }, [agentTabs, fileTabs, terminalTabs]);
 
+  const openReviewSource = useCallback(async (filePath: string, line: number) => {
+    const generation = fileWorkspaceGenerationRef.current;
+    const sourceSessionId = selectedSessionRef.current?.id ?? null;
+    await startFileEdit(filePath, line);
+
+    // A late file read must not move the viewer into a different project.
+    if (generation !== fileWorkspaceGenerationRef.current) {
+      return;
+    }
+    handleOpenFile(filePath, getFileName(filePath), { sourceSessionId, modeHint: "source" });
+  }, [handleOpenFile]);
+
   const handleOpenLinkedFile = useCallback((filePath: string, target?: FileLinkTarget) => {
     handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, target });
   }, [handleOpenFile, selectedSession?.id]);
+
+  const openGitHistory = useCallback((cwd: string) => {
+    const id = `file:history:${cwd}`;
+    setFileTabs((tabs) => tabs.some((tab) => tab.id === id) ? tabs : [
+      ...tabs, { id, label: translate("history.title"), filePath: cwd, kind: "history" },
+    ]);
+    setActiveFileTabId(id);
+    setRightPanelOpen(true);
+    if (isMobile) {
+      setSidebarOpen(false);
+    }
+  }, [isMobile, translate]);
 
   const handleOpenTerminal = useCallback((cwd: string) => {
     const existing = terminalTabs.find((tab) => tab.cwd === cwd);
@@ -2758,6 +2783,13 @@ export function AppShell() {
           {projectTrustCwd && <button
             type="button"
             className="preview-toggle"
+            title={translate("history.title")}
+            aria-label={translate("history.title")}
+            onClick={() => openGitHistory(projectTrustCwd)}
+          ><HistoryIcon size={16} /></button>}
+          {projectTrustCwd && <button
+            type="button"
+            className="preview-toggle"
             title={translate("preview.title")}
             aria-label={translate("preview.title")}
             aria-expanded={previewOpen}
@@ -3231,7 +3263,18 @@ export function AppShell() {
 
         {/* Only the active viewer is mounted. Lightweight per-tab state is restored on activation. */}
         <div style={{ flex: 1, minHeight: 0, overflow: "hidden", paddingBottom: "env(safe-area-inset-bottom)" }}>
-          {activeFileTab?.filePath ? (
+          {activeFileTab?.kind === "history" ? (
+            <GitHistory
+              key={activeFileTab.id}
+              cwd={activeFileTab.filePath}
+              commit={activeFileTab.commit}
+              filePath={activeFileTab.reviewFile}
+              refreshKey={explorerRefreshKey}
+              onSelect={(commit, reviewFile) => setFileTabs((tabs) => tabs.map((tab) => tab.id === activeFileTab.id ? { ...tab, commit, reviewFile } : tab))}
+              onAddReview={rightPanelOpen ? handleReviewPrompt : undefined}
+              onOpenSource={openReviewSource}
+            />
+          ) : activeFileTab?.filePath ? (
             <FileViewer
               key={`${fileWorkspaceGeneration}:${activeFileTab.id}:${activeFileTab.viewerRevision ?? 0}`}
               filePath={activeFileTab.filePath}

@@ -4,6 +4,7 @@ import { useRef, useState, useSyncExternalStore } from "react";
 import { dirtyFilePaths, subscribeFileEdits } from "@/lib/file-edit-store";
 import { getFileIcon } from "./FileIcons";
 import { useHorizontalStrip } from "@/hooks/useHorizontalStrip";
+import { HistoryIcon } from "./SidebarIcons";
 import { useI18n } from "@/hooks/useI18n";
 import type { FileLineRange } from "@/lib/file-links";
 import type { FileViewerDisplayMode, FileViewerState } from "@/lib/file-viewer-state";
@@ -12,7 +13,9 @@ export interface Tab {
   id: string;
   label: string;
   filePath: string;
-  kind?: "terminal" | "agent" | "side";
+  kind?: "terminal" | "agent" | "side" | "history";
+  commit?: string;
+  reviewFile?: string;
   closing?: boolean;
   sourceSessionId?: string | null;
   initialDisplayMode?: FileViewerDisplayMode;
@@ -156,7 +159,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTa
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M21 12a8 8 0 0 1-8 8H5.5a2 2 0 0 1-1.4-3.4A8 8 0 1 1 21 12z" />
                 </svg>
-              ) : getFileIcon(tab.label, 13)}
+              ) : tab.kind === "history" ? <HistoryIcon /> : getFileIcon(tab.label, 13)}
             </span>
             <span
               style={{

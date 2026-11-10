@@ -34,7 +34,7 @@ export function switchFileWorkspace(
 interface OpenFileTabInput {
   fileName: string;
   filePath: string;
-  modeHint?: "diff";
+  modeHint?: "source" | "diff";
   page?: number;
   lines?: FileLineRange;
   sourceSessionId?: string | null;

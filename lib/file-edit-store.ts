@@ -8,6 +8,7 @@ interface FileDraft {
   saving: boolean;
   error: string | null;
   focusOffset: number;
+  focusLine: number;
 }
 
 interface CloseRequest {
@@ -49,12 +50,33 @@ export function dirtyFilePaths(): string {
   return JSON.stringify([...drafts].filter(([, draft]) => draft.text !== draft.savedText).map(([filePath]) => filePath));
 }
 
+function lineTarget(text: string, line: number) {
+  const offset = text.split("\n").slice(0, Math.max(0, line - 1)).reduce((sum, value) => sum + value.length + 1, 0);
+  const focusOffset = Math.min(offset, text.length);
+  return { focusOffset, focusLine: text.slice(0, focusOffset).split("\n").length };
+}
+
+function focusDraft(filePath: string, line: number): boolean {
+  const draft = drafts.get(filePath);
+  if (!draft) {
+    return false;
+  }
+
+  // Reuse unsaved text while the new source jump moves its caret and highlight.
+  const target = lineTarget(draft.text, line);
+  if (draft.focusOffset !== target.focusOffset || draft.focusLine !== target.focusLine) {
+    drafts.set(filePath, { ...draft, ...target });
+    notify();
+  }
+  return true;
+}
+
 export async function startFileEdit(filePath: string, line = 1): Promise<void> {
-  if (drafts.has(filePath)) {
+  if (focusDraft(filePath, line)) {
     return;
   }
   const snapshot = await readEditFile(filePath);
-  if (drafts.has(filePath)) {
+  if (focusDraft(filePath, line)) {
     return;
   }
   const text = snapshot.content.replace(/\r\n?/g, "\n");
@@ -62,7 +84,7 @@ export async function startFileEdit(filePath: string, line = 1): Promise<void> {
     text, savedText: text, revision: snapshot.revision,
     lineEnding: snapshot.content.match(/\r\n|\r|\n/)?.[0] ?? "\n",
     saving: false, error: null,
-    focusOffset: text.split("\n").slice(0, Math.max(0, line - 1)).reduce((offset, value) => offset + value.length + 1, 0),
+    ...lineTarget(text, line),
   });
   notify();
 }

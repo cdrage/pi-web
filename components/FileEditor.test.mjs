@@ -22,7 +22,8 @@ const script = new Script(ts.transpileModule(
 function render(text, language, filePath = "/project/file.ts", dark = false, options = {}) {
   const compiled = { exports: {} };
   const modules = {
-    "@/hooks/useFileDraft": { useFileDraft: () => ({ text, savedText: options.savedText ?? text, saving: options.saving ?? false, focusOffset: options.focusOffset ?? 0 }) },
+    "@/hooks/useFileDraft": { useFileDraft: () => ({ text, savedText: options.savedText ?? text, saving: options.saving ?? false,
+      focusOffset: options.focusOffset ?? 0, focusLine: options.focusLine ?? 1 }) },
     "@/hooks/useI18n": { useI18n: () => ({ t: (key) => key }) },
     "@/hooks/useTheme": { useTheme: () => ({ isDark: dark }) },
     "@/hooks/usePrismLanguages": { usePrismLanguage: () => true },
@@ -86,11 +87,21 @@ test("editor soft wrap preserves logical lines and removes the longest-line widt
 test("the edit target marks the code and gutter in highlighted and plain files", () => {
   const text = "first\n\nconst target = 1;\nlast";
   for (const language of ["typescript", "text", "unknown-language"]) {
-    const html = render(text, language, "/project/file.ts", false, { focusOffset: "first\n\n".length });
+    const html = render(text, language, "/project/file.ts", false, { focusOffset: "first\n\n".length, focusLine: 3 });
     assert.equal((html.match(/data-editor-target="true"/g) ?? []).length, 2, language);
     assert.match(html, /<span data-editor-target="true">3<\/span>/);
     assert.match(html, /class="source-editor-line" data-editor-target="true">/);
   }
+});
+
+test("a retargeted dirty draft uses its requested line instead of the saved source", () => {
+  const savedText = "first line\nsecond line\nlast line";
+  const text = `// Unsaved prefix\n${savedText}`;
+  const html = render(text, "text", "/project/file.ts", false, {
+    savedText, focusOffset: "// Unsaved prefix\nfirst line\n".length, focusLine: 3,
+  });
+  assert.match(html, /<span data-editor-target="true">3<\/span>/);
+  assert.match(html, /class="source-editor-line" data-editor-target="true">second line/);
 });
 
 test("editor toolbar uses labeled icons and preserves save states", () => {
