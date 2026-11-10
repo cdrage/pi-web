@@ -1,4 +1,6 @@
 import { encodeFilePathForApi } from "./file-paths";
+import { editableText } from "./text-editor";
+import type { TextEditInfo } from "./text-edit";
 
 /** Browser side of the explorer's `mkdir`, `move` and `delete` (`lib/file-manage.ts`). */
 async function post(target: string, type: string, body: object): Promise<{ path?: string }> {
@@ -51,6 +53,23 @@ export function readFileEntryMention(dataTransfer: DragSource): string | null {
   } catch {
     return null;
   }
+}
+
+/** Read a complete editable file through the same endpoint as the viewer. */
+export async function readEditBase(filePath: string): Promise<{ text: string; base: string } | null> {
+  const response = await fetch(`/api/files/${encodeFilePathForApi(filePath)}?type=read`);
+  const data = await response.json().catch(() => ({})) as {
+    content?: string;
+    edit?: TextEditInfo;
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error ?? `Request failed (HTTP ${response.status})`);
+  }
+  if (data.edit?.editable && typeof data.content === "string") {
+    return { text: editableText(data.content), base: data.edit.sha256 };
+  }
+  return null;
 }
 
 export type SaveTextFileResult =

@@ -169,3 +169,19 @@ The card captures its worktree and branch for each mutation. The service refuses
 The package README describes source selection, commit status, expiry, and installation in the Pi CLI.
 `/preview login` and `/preview logout` manage the OIDC session that Pi Web shares with the CLI.
 They use standard commands and custom messages. Sign-in credentials never enter the transcript.
+
+## Git history review
+
+The toolbar's Git history button opens a workspace tab for the selected checkout.
+The list reads local branch history. A fetch outside Pi Web supplies newer GitHub commits.
+Each commit opens `DiffReview` with a changed-file selector and the existing comment controls.
+The selector uses `SidebarMenu`: checked file paths, Git status, keyboard controls, and a phone sheet.
+Its compact row shows the file icon and keeps the filename visible when the path exceeds the available width.
+`lib/git-history.ts` reads immutable Git objects. Merge diffs use the first parent. Root diffs use an empty tree.
+History pages retain their initial HEAD, so a new commit cannot shift later pages.
+Drafts use separate browser keys for each folder and commit SHA. Worktree reviews retain their original keys.
+Historical exports include the full SHA and selected code, because the worktree can differ from the reviewed commit.
+History tabs retain the selected commit and file across tab and workspace switches.
+The pencil opens the current checkout's Source editor at the diff's new line number.
+AppShell reuses the existing file tab and draft.
+A source read failure leaves the history review open.

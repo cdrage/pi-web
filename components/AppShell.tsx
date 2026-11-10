@@ -11,13 +11,15 @@ import { EMPTY_CHAT_TOOLBAR_STATE, type ChatToolbarFeed } from "@/lib/chat-toolb
 import { NewSessionContextBar, type NewSessionContextControl } from "./NewSessionContextBar";
 import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { FileViewer } from "./FileViewer";
+import { GitHistory } from "./GitHistory";
 import { TabBar, type Tab } from "./TabBar";
 import { LongLivedUiTab } from "./LongLivedUiTab";
 import { LONG_LIVED_UI_TAB_PREFIX, type LongLivedUiFeed, type LongLivedUiTab as LongLivedUiTabInfo } from "@/lib/long-lived-ui-feed";
 import { movePanelTab, orderPanelTabs, panelTabAfterClosing } from "@/lib/panel-tab-order";
 import { isAudioPath, isVideoPath } from "@/lib/file-types";
 import { dropDeletedFileTabs, movedFilePath, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, saveParkedFileViewerState, switchFileWorkspace, updateKeptFileTabIds, type ParkedFileWorkspace } from "./file-tab-state";
-import { dropFileDrafts, endFileDraft, hasUnsavedFileDraft, moveFileDrafts } from "@/lib/file-drafts";
+import { dropFileDrafts, endFileDraft, getFileDraft, hasUnsavedFileDraft, moveFileDrafts, startFileDraft } from "@/lib/file-drafts";
+import { readEditBase } from "@/lib/file-manage-client";
 import { SettingsPanel, SettingsSectionIcon } from "./SettingsPanel";
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
@@ -29,7 +31,7 @@ import { DebugPanel, DebugPanelBoundary } from "./DebugPanel";
 import { SessionChatPanel } from "./SessionChatPanel";
 import { TerminalDock } from "./TerminalDock";
 import { PreviewCard, PreviewIcon } from "./PreviewCard";
-import { TerminalIcon } from "./SidebarIcons";
+import { HistoryIcon, TerminalIcon } from "./SidebarIcons";
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { appendSideTab, restoreSideTabs, sideTabsKey } from "./side-tab-state";
 import { useTheme } from "@/hooks/useTheme";
@@ -1370,7 +1372,7 @@ export function AppShell() {
   const handleOpenFile = useCallback((
     openedPath: string,
     fileName: string,
-    options?: { sourceSessionId?: string | null; modeHint?: "diff"; target?: FileLinkTarget },
+    options?: { sourceSessionId?: string | null; modeHint?: "source" | "diff"; target?: FileLinkTarget; editLine?: number },
   ) => {
     // One form per file, so every list opens the same tab and a tree move or
     // delete finds it: a Windows path with `/`, as the tree and chat links write
@@ -1385,6 +1387,7 @@ export function AppShell() {
       modeHint,
       page: options?.target?.page,
       lines: options?.target?.lines,
+      editLine: options?.editLine,
       sourceSessionId,
       tabId,
     }));
@@ -1429,9 +1432,41 @@ export function AppShell() {
     }
   }, [fileTabs, panelStripIds]);
 
+  const openReviewSource = useCallback(async (path: string, line: number) => {
+    const filePath = normalizeFilePathSlashes(path);
+    const generation = fileWorkspaceGenerationRef.current;
+    if (!getFileDraft(filePath)) {
+      const snapshot = await readEditBase(filePath);
+      if (generation !== fileWorkspaceGenerationRef.current) {
+        return;
+      }
+      if (!snapshot) {
+        throw new Error(translate("history.sourceUnavailable"));
+      }
+      // A draft started during the read takes precedence over the snapshot.
+      if (!getFileDraft(filePath)) {
+        startFileDraft(filePath, { ...snapshot, returnMode: "source" });
+      }
+    }
+
+    handleOpenFile(filePath, getFileName(filePath), { modeHint: "source", editLine: line });
+  }, [handleOpenFile, translate]);
+
   const handleOpenLinkedFile = useCallback((filePath: string, target?: FileLinkTarget) => {
     handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, target });
   }, [handleOpenFile, selectedSession?.id]);
+
+  const openGitHistory = useCallback((cwd: string) => {
+    const id = `file:history:${cwd}`;
+    setFileTabs((tabs) => tabs.some((tab) => tab.id === id) ? tabs : [
+      ...tabs, { id, label: translate("history.title"), filePath: cwd, kind: "history" },
+    ]);
+    setActiveFileTabId(id);
+    setRightPanelOpen(true);
+    if (isMobile) {
+      setSidebarOpen(false);
+    }
+  }, [isMobile, translate]);
 
   const handleOpenTerminal = useCallback((cwd: string) => {
     const existing = terminalTabs.find((tab) => tab.cwd === cwd);
@@ -1581,7 +1616,7 @@ export function AppShell() {
     }
     // A file with unsaved edits asks first; closing its tab ends the edit.
     const fileTab = tabId.startsWith("file:") ? fileTabs.find((tab) => tab.id === tabId) : undefined;
-    if (fileTab?.filePath) {
+    if (fileTab?.filePath && !fileTab.kind) {
       if (
         hasUnsavedFileDraft(fileTab.filePath)
         && !window.confirm(translate("files.discardEdit", { file: fileTab.label }))
@@ -2704,6 +2739,13 @@ export function AppShell() {
           {projectTrustCwd && <button
             type="button"
             className="preview-toggle"
+            title={translate("history.title")}
+            aria-label={translate("history.title")}
+            onClick={() => openGitHistory(projectTrustCwd)}
+          ><HistoryIcon size={16} /></button>}
+          {projectTrustCwd && <button
+            type="button"
+            className="preview-toggle"
             title={translate("preview.title")}
             aria-label={translate("preview.title")}
             aria-expanded={previewOpen}
@@ -3199,7 +3241,24 @@ export function AppShell() {
             tabs is instant and preserves iframe state; inactive tabs disable file watches
             and global selection/keyboard listeners. */}
         <div style={{ flex: 1, minHeight: 0, overflow: "hidden", paddingBottom: "env(safe-area-inset-bottom)" }}>
+          {activeFileTab?.kind === "history" && (
+            <GitHistory
+              key={activeFileTab.id}
+              cwd={activeFileTab.filePath}
+              commit={activeFileTab.commit}
+              filePath={activeFileTab.reviewFile}
+              refreshKey={explorerRefreshKey}
+              onSelect={(commit, reviewFile) => setFileTabs((tabs) => tabs.map((tab) => (
+                tab.id === activeFileTab.id ? { ...tab, commit, reviewFile } : tab
+              )))}
+              onAddReview={rightPanelOpen ? handleReviewPrompt : undefined}
+              onOpenSource={openReviewSource}
+            />
+          )}
           {mountedFileTabs.map((tab) => {
+            if (tab.kind === "history") {
+              return null;
+            }
             const isActive = tab.id === activeFileTabId;
             const activeAndOpen = rightPanelOpen && isActive;
             const tabRevision = tab.viewerRevision ?? 0;
@@ -3217,6 +3276,7 @@ export function AppShell() {
                   initialDisplayMode={tab.initialDisplayMode}
                   initialPage={tab.page}
                   initialLines={tab.lines}
+                  initialEditLine={tab.editLine}
                   initialState={tab.viewerState}
                   watchEnabled={activeAndOpen}
                   onStateChange={(viewerState) => handleFileViewerStateChange(

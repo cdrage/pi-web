@@ -17,7 +17,7 @@ const MIN_REVIEW_WIDTH = 300;
 const GITLINK_MODE = "160000";
 const GIT_HASH_LENGTH = 40;
 const BROWSER = { all: "all", chromium: "chromium", webkit: "webkit" };
-const TEST_CASE = { all: "all", freshCwd: "fresh-cwd", send: "send", edit: "edit", syntax: "syntax", loading: "loading", editJump: "edit-jump", commentDraft: "comment-draft" };
+const TEST_CASE = { all: "all", history: "history", historySource: "history-source", freshCwd: "fresh-cwd", send: "send", edit: "edit", syntax: "syntax", loading: "loading", editJump: "edit-jump", commentDraft: "comment-draft" };
 const selectedBrowser = process.env.PI_WEB_E2E_BROWSER ?? BROWSER.all;
 const selectedCase = process.env.PI_WEB_E2E_CASE ?? TEST_CASE.all;
 assert.ok(Object.values(BROWSER).includes(selectedBrowser), "PI_WEB_E2E_BROWSER must be all, chromium, or webkit");
@@ -37,6 +37,9 @@ const OLD_COMMENT = "Preserve the original empty-input guard.";
 const NEW_COMMENT = "Name the fallback value.";
 const FILE_COMMENT = "Explain this module's public contract.";
 const REVIEW_HEADER = "Address these comments:";
+const HISTORY_HEAD = "a".repeat(GIT_HASH_LENGTH);
+const HISTORY_OLDER = "b".repeat(GIT_HASH_LENGTH);
+const HISTORY_COMMENT = "Review the historical fallback.";
 const UNBOUND_REVIEW_KEYS = [
   "j", "k", "g", "G", "V", "c", "C", "[", "]", "{", "}", "r", "y", "?", "/", "n", "N", "Control+d", "Control+u",
 ];
@@ -218,6 +221,30 @@ async function mockApi(context, state) {
       });
       return;
     }
+    if (path === "/api/git/history") {
+      const commits = [
+        { sha: HISTORY_HEAD, subject: "Historical fallback", author: "Review Author", date: TIMESTAMP },
+        { sha: HISTORY_OLDER, subject: "Initial implementation", author: "Review Author", date: TIMESTAMP },
+      ];
+      const sha = url.searchParams.get("commit");
+      if (url.searchParams.has("path")) {
+        if (state.historySubmodule) {
+          await json({ supported: true, status: "modified", submodule: true,
+            patch: `diff --git a/upstream b/upstream\nindex 1111111..2222222 ${GITLINK_MODE}\n--- a/upstream\n+++ b/upstream\n@@ -1 +1 @@\n-Subproject commit ${HISTORY_OLDER}\n+Subproject commit ${HISTORY_HEAD}\n` });
+          return;
+        }
+        await json({ supported: true, status: "modified", patch: url.searchParams.get("path") === join(cwd, ALPHA) ? ALPHA_PATCH : BETA_PATCH });
+        return;
+      }
+      if (sha) {
+        await json({ commit: commits.find((item) => item.sha === sha), parent: sha === HISTORY_HEAD ? HISTORY_OLDER : null,
+          isGitRepository: true, repositoryRoot: cwd, additions: 5, deletions: 4,
+          files: (state.historySubmodule ? ["upstream"] : [ALPHA, BETA]).map((name) => ({ filePath: join(cwd, name), status: "modified", code: "M", indexStatus: " ", worktreeStatus: " " })) });
+        return;
+      }
+      await json({ isGitRepository: true, repositoryRoot: cwd, head: HISTORY_HEAD, commits, hasMore: false });
+      return;
+    }
     if (path === "/api/git/diff") {
       const alpha = url.searchParams.get("path") === join(cwd, ALPHA);
       const patch = state.editPatch ?? (state.changed ? ALPHA_PATCH.replace("Math.max(total, 0)", "Math.max(total, 1)") : ALPHA_PATCH);
@@ -243,7 +270,7 @@ async function mockApi(context, state) {
         await json({ error: "Not a regular file" }, HTTP_BAD_REQUEST);
         return;
       }
-      if (state.syntaxDeleted) {
+      if (state.syntaxDeleted || (state.editMissing && url.searchParams.get("type") === "read")) {
         await json({ error: "File not found" }, HTTP_NOT_FOUND);
         return;
       }
@@ -293,7 +320,7 @@ async function mockApi(context, state) {
 }
 
 function review(page) {
-  return page.locator(".diff-review");
+  return page.locator(".diff-review:visible");
 }
 
 function button(page, name) {
@@ -343,12 +370,13 @@ async function fileReady(page, name, clean = false, signature = name === ALPHA ?
 async function checkDiffLoading(page, state, label) {
   await page.goto(`${base}/?session=${SESSION_ID}`, { waitUntil: "domcontentloaded" });
   const panel = page.locator("#file-panel");
-  const empty = panel.getByText("No current changes.", { exact: true });
+  const empty = panel.getByText("No current changes.", { exact: true }).filter({ visible: true });
 
   // A quick source response must not turn a pending diff into an empty result.
   state.pauseExport = true;
   await selectFile(page, ALPHA);
-  await panel.locator(".file-viewer-meta").filter({ hasText: "typescript" }).waitFor({ state: "attached" });
+  await panel.locator(".file-viewer-shell:visible .file-viewer-meta")
+    .filter({ hasText: "typescript" }).waitFor({ state: "attached" });
   assert.equal(await empty.count(), 0, "A pending diff must not report no changes");
   await panel.getByRole("status").filter({ hasText: "Loading..." }).waitFor();
   state.pauseExport = false;
@@ -398,7 +426,7 @@ async function checkFileNavigation(page, state) {
   await fileReady(page, BETA);
   await navigation.getByText("2 / 2", { exact: true }).waitFor();
   assert.equal(await next.isDisabled(), true, "The last file has no next file");
-  assert.equal(await page.locator(".file-viewer-mode-button").getByText("Diff", { exact: true }).getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByRole("button", { name: "Diff", exact: true }).getAttribute("aria-pressed"), "true");
   await previous.click();
   await fileReady(page, ALPHA);
 
@@ -1099,7 +1127,7 @@ async function checkCommentDraft(page, state, label) {
   await page.goto(`${base}/?session=${SESSION_ID}`, { waitUntil: "domcontentloaded" });
   await openFile(page, submodule, false, "Subproject commit");
   const panel = page.locator("#file-panel");
-  assert.equal(await panel.locator(".file-viewer-meta").textContent(), "Submodule");
+  assert.equal(await panel.locator(".file-viewer-shell:visible .file-viewer-meta").textContent(), "Submodule");
   assert.equal(await panel.getByRole("button", { name: "Source", exact: true }).count(), 0);
   assert.equal(await review(page).locator(".diff-review-edit-line").count(), 0);
   await button(page, "Comment on file").click();
@@ -1129,6 +1157,166 @@ async function checkCommentDraft(page, state, label) {
   console.log(`PASS: ${label}: saved file and submodule comments stay visible, export, and send`);
 }
 
+async function checkHistorySource(page, state, label) {
+  await page.goto(`${base}/?session=${SESSION_ID}`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Git history", exact: true }).click();
+  await openFile(page, ALPHA);
+  const historyTab = page.getByRole("tab", { name: "Git history", exact: true });
+  await historyTab.click();
+  const history = page.locator(".git-history");
+  await history.locator(".git-history-commit").filter({ hasText: "Historical fallback" }).click();
+  await fileReady(page, ALPHA);
+  const editLine = (line) => review(page).getByRole("button", { name: `Edit file at line ${line}`, exact: true });
+  assert.equal(await editLine(21).count(), 1, "Historical diff lines must offer the existing source editor action");
+  assert.equal(await review(page).locator(".diff-review-removed .diff-review-edit-line").count(), 0);
+  await gutter(page, "new", 2).click();
+  await saveComment(page, HISTORY_COMMENT);
+
+  const panel = page.locator("#file-panel");
+  const editor = panel.getByRole("textbox", { name: ALPHA, exact: true });
+  const source = state.editContent.replace(/\r\n?/g, "\n");
+  const jump = async (line, expected) => {
+    await editLine(line).click();
+    await editor.waitFor();
+    const offset = expected.split("\n").slice(0, line - 1).reduce((sum, text) => sum + text.length + 1, 0);
+    assert.equal(await editor.inputValue(), expected);
+    assert.deepEqual(await editor.evaluate((element) => [element.selectionStart, element.selectionEnd]), [offset, offset]);
+    assert.equal(await editor.evaluate((element) => element === document.activeElement), true);
+  };
+
+  await jump(21, source);
+  const unsaved = `// Keep this unsaved edit.\n${source}`;
+  await editor.fill(unsaved);
+  await historyTab.click();
+  await fileReady(page, ALPHA);
+  await commentCount(page, 1);
+  await jump(3, unsaved);
+  assert.equal(await page.getByRole("tab", { name: ALPHA, exact: true }).count(), 1, "A source jump must reuse the file tab");
+  assert.deepEqual(state.editWrites, [], "Source jumps must preserve unsaved text without writing the file");
+  await page.screenshot({ path: join(artifacts, `${label}-history-source.png`), fullPage: true });
+  await page.evaluate(() => { window.confirm = () => true; });
+  await panel.getByRole("button", { name: "Cancel", exact: true }).click();
+  await historyTab.click();
+  await fileReady(page, ALPHA);
+  await commentCount(page, 1);
+  state.editMissing = true;
+  await editLine(21).click();
+  await history.getByRole("alert").filter({ hasText: "File not found" }).waitFor();
+  await commentCount(page, 1);
+  assert.equal(await editor.isVisible(), false, "A missing worktree file must leave the history review open");
+  delete state.editMissing;
+  await review(page).locator(".diff-review-card").getByRole("button", { name: "Delete comment", exact: true }).click();
+  state.historySubmodule = true;
+  await history.getByRole("button", { name: "Refresh", exact: true }).click();
+  await fileReady(page, "upstream", false, "Subproject commit");
+  assert.equal(await review(page).locator(".diff-review-edit-line").count(), 0, "A submodule pointer cannot open the source editor");
+  delete state.historySubmodule;
+  console.log(`PASS: ${label}: historical source jumps, reused tabs, dirty drafts, caret placement, missing files, and submodules`);
+}
+
+async function checkHistory(page, state, label) {
+  await page.goto(`${base}/?session=${SESSION_ID}`, { waitUntil: "domcontentloaded" });
+  const composer = page.locator(".chat-input-textarea");
+  await composer.fill(ORIGINAL_DRAFT);
+  const history = page.locator(".git-history");
+  const openHistory = async () => {
+    const tab = page.getByRole("tab", { name: "Git history", exact: true });
+    if (await tab.isVisible()) {
+      await tab.click();
+      return;
+    }
+    await page.getByRole("button", { name: "Git history", exact: true }).click();
+  };
+  const selectCommit = async (subject) => {
+    await history.getByRole("button", { name: "All commits", exact: true }).click();
+    await history.locator(".git-history-commit").filter({ hasText: subject }).click();
+    await fileReady(page, ALPHA);
+  };
+
+  await openHistory();
+  await history.locator(".git-history-commit").filter({ hasText: "Historical fallback" }).click();
+  await fileReady(page, ALPHA);
+  await gutter(page, "new", 2).click();
+  await review(page).getByRole("textbox", { name: "Review comment", exact: true }).fill(HISTORY_COMMENT);
+  await Promise.all([
+    page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/git/history" && url.searchParams.get("path") === join(cwd, ALPHA);
+    }),
+    history.getByRole("button", { name: "Refresh", exact: true }).click(),
+  ]);
+  await fileReady(page, ALPHA);
+  assert.equal(await review(page).getByRole("textbox", { name: "Review comment", exact: true }).count(), 1,
+    "A refresh of an immutable commit must preserve the comment draft");
+  assert.equal(await review(page).getByRole("textbox", { name: "Review comment", exact: true }).inputValue(), HISTORY_COMMENT);
+  await saveComment(page, HISTORY_COMMENT);
+  await commentCount(page, 1);
+
+  // Commit file navigation uses the existing diff controls and retains the draft.
+  await button(page, "Next changed file").click();
+  await fileReady(page, BETA);
+  const filePicker = history.getByRole("button", { name: "Commit file", exact: true });
+  assert.equal(await filePicker.getAttribute("title"), BETA);
+  await commentCount(page, 1);
+  await filePicker.press("ArrowDown");
+  const fileMenu = page.getByRole("menu", { name: "Changed files (2)", exact: true });
+  const betaItem = fileMenu.getByRole("menuitemradio").filter({ hasText: BETA });
+  await betaItem.waitFor();
+  assert.equal(await betaItem.getAttribute("aria-checked"), "true");
+  await page.keyboard.press("Escape");
+  await fileMenu.waitFor({ state: "hidden" });
+  assert.equal(await filePicker.evaluate((element) => element === document.activeElement), true);
+  await filePicker.click();
+  await fileMenu.waitFor();
+  await page.screenshot({ path: join(artifacts, `${label}-history-file-menu.png`), fullPage: true, animations: "disabled" });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
+  await page.screenshot({ path: join(artifacts, `${label}-history-file-menu-dark.png`), fullPage: true, animations: "disabled" });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.waitForFunction(() => !document.documentElement.classList.contains("dark"));
+  await fileMenu.getByRole("menuitemradio").filter({ hasText: ALPHA }).click();
+  await fileReady(page, ALPHA);
+  await selectCommit("Initial implementation");
+  await commentCount(page, 0);
+  await history.getByText("Initial commit: diff against an empty tree", { exact: true }).waitFor();
+  await selectCommit("Historical fallback");
+  await commentCount(page, 1);
+
+  // Reload and reopen the same commit to read its saved browser draft.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await openHistory();
+  await history.locator(".git-history-commit").filter({ hasText: "Historical fallback" }).click();
+  await fileReady(page, ALPHA);
+  await commentCount(page, 1);
+  await composer.fill(ORIGINAL_DRAFT);
+  await button(page, "Add to chat").click();
+  await page.waitForFunction((text) => document.querySelector(".chat-input-textarea")?.value.includes(text), HISTORY_COMMENT);
+  const draft = await composer.inputValue();
+  assert.ok(draft.includes(ORIGINAL_DRAFT));
+  assert.ok(draft.includes(HISTORY_HEAD));
+  assert.ok(draft.includes("+  const total = values?.length ?? 0;"));
+  assert.equal(state.prompts.length, 0, "Add to chat must leave the review in the draft");
+  await composer.fill("");
+  await openHistory();
+  await fileReady(page, ALPHA);
+  await Promise.all([
+    page.waitForResponse((response) => response.request().method() === "POST"
+      && new URL(response.url()).pathname === `/api/agent/${SESSION_ID}` && response.request().postDataJSON()?.type === "prompt"),
+    button(page, "Add to chat & send").click(),
+  ]);
+  assert.ok(state.prompts.at(-1).command.message.includes(HISTORY_HEAD));
+  assert.ok(state.prompts.at(-1).command.message.includes(HISTORY_COMMENT));
+  await openHistory();
+  await page.screenshot({ path: join(artifacts, `${label}-history.png`), fullPage: true });
+
+  await openFile(page, ALPHA);
+  await commentCount(page, 0);
+  await openHistory();
+  await commentCount(page, 1);
+  state.prompts = [];
+  console.log(`PASS: ${label}: commit history, file navigation, isolated saved comments, export, and send`);
+}
+
 async function runCase(browser, options, label) {
   const context = await browser.newContext({ ...options, locale: "en-US", serviceWorkers: "block" });
   await context.addInitScript(() => {
@@ -1154,6 +1342,20 @@ async function runCase(browser, options, label) {
   page.on("pageerror", (error) => errors.push(error.message));
 
   try {
+    if (selectedCase === TEST_CASE.all || selectedCase === TEST_CASE.historySource) {
+      await checkHistorySource(page, state, label);
+    }
+    if (selectedCase === TEST_CASE.historySource) {
+      assert.deepEqual(errors, [], "The history source fixture must produce no browser errors");
+      return;
+    }
+    if (selectedCase === TEST_CASE.all || selectedCase === TEST_CASE.history) {
+      await checkHistory(page, state, label);
+    }
+    if (selectedCase === TEST_CASE.history) {
+      assert.deepEqual(errors, [], "The history fixture must produce no browser errors");
+      return;
+    }
     if (selectedCase === TEST_CASE.all || selectedCase === TEST_CASE.editJump) {
       await checkEditJump(page, state, label);
     }

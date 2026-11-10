@@ -34,9 +34,10 @@ export function switchFileWorkspace(
 interface OpenFileTabInput {
   fileName: string;
   filePath: string;
-  modeHint?: "diff";
+  modeHint?: "source" | "diff";
   page?: number;
   lines?: FileLineRange;
+  editLine?: number;
   sourceSessionId?: string | null;
   tabId: string;
 }
@@ -63,6 +64,7 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
       initialDisplayMode: input.modeHint,
       page: input.page,
       lines: input.lines,
+      editLine: input.editLine,
       viewerState: input.lines ? lineLinkViewerState() : input.modeHint ? {
         displayMode: input.modeHint,
         scrollTop: 0,
@@ -92,6 +94,7 @@ export function openFileTab(tabs: Tab[], input: OpenFileTabInput): Tab[] {
       next.page = input.page;
       bumpRevision = true;
     }
+    next.editLine = input.editLine;
     if (input.modeHint) {
       next.initialDisplayMode = input.modeHint;
       next.viewerState = {
@@ -170,6 +173,7 @@ export function saveFileViewerState(
   // is the place to come back to.
   const tab: Tab = { ...next[index], viewerState };
   delete tab.lines;
+  delete tab.editLine;
   next[index] = tab;
   return next;
 }

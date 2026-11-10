@@ -157,8 +157,9 @@ function loadEntry(entry: ReviewEntry, raw?: string | null): void {
   }
 }
 
-function getEntry(cwd: string): ReviewEntry {
-  const normalized = normalizeCwd(cwd);
+function getEntry(cwd: string, commit?: string): ReviewEntry {
+  // A NUL separator cannot occur in a filesystem path, so commit drafts cannot collide.
+  const normalized = normalizeCwd(cwd) + (commit ? `\0${commit}` : "");
   let entry = entries.get(normalized);
   if (!entry) {
     entry = {
@@ -194,12 +195,12 @@ function persist(entry: ReviewEntry, state: ReviewState): void {
   notify(entry);
 }
 
-export function getReview(cwd: string): ReviewState {
-  return getEntry(cwd).state;
+export function getReview(cwd: string, commit?: string): ReviewState {
+  return getEntry(cwd, commit).state;
 }
 
-export function subscribeReview(cwd: string, listener: () => void): () => void {
-  const entry = getEntry(cwd);
+export function subscribeReview(cwd: string, listener: () => void, commit?: string): () => void {
+  const entry = getEntry(cwd, commit);
   loadEntry(entry);
   entry.listeners.add(listener);
   if (typeof window === "undefined") {
@@ -227,12 +228,12 @@ export function subscribeReview(cwd: string, listener: () => void): () => void {
   };
 }
 
-export function saveComment(cwd: string, target: ReviewTarget, body: string, id?: string): void {
+export function saveComment(cwd: string, target: ReviewTarget, body: string, id?: string, commit?: string): void {
   const trimmed = body.trim();
   if (!trimmed || !validTarget(target)) {
     return;
   }
-  const entry = getEntry(cwd);
+  const entry = getEntry(cwd, commit);
   // Read recent changes before a write so another tab's comments survive.
   loadEntry(entry);
   // HTTP on a LAN can lack randomUUID. Comment ids do not authorize access.
@@ -249,8 +250,8 @@ export function saveComment(cwd: string, target: ReviewTarget, body: string, id?
   persist(entry, { ...entry.state, comments });
 }
 
-export function deleteComment(cwd: string, id: string): void {
-  const entry = getEntry(cwd);
+export function deleteComment(cwd: string, id: string, commit?: string): void {
+  const entry = getEntry(cwd, commit);
   loadEntry(entry);
   const comments = entry.state.comments.filter((comment) => comment.id !== id);
   if (comments.length === entry.state.comments.length) {
@@ -259,8 +260,8 @@ export function deleteComment(cwd: string, id: string): void {
   persist(entry, { ...entry.state, comments });
 }
 
-export function pruneReview(cwd: string, patches: Record<string, string | null>): ReviewState {
-  const entry = getEntry(cwd);
+export function pruneReview(cwd: string, patches: Record<string, string | null>, commit?: string): ReviewState {
+  const entry = getEntry(cwd, commit);
   loadEntry(entry);
 
   // Drop obsolete targets only after Git returns a fresh diff for their file.
@@ -275,8 +276,8 @@ export function pruneReview(cwd: string, patches: Record<string, string | null>)
   return entry.state;
 }
 
-export function toggleReviewed(cwd: string, filePath: string, patch: string): void {
-  const entry = getEntry(cwd);
+export function toggleReviewed(cwd: string, filePath: string, patch: string, commit?: string): void {
+  const entry = getEntry(cwd, commit);
   loadEntry(entry);
   const id = patchId(patch);
   const reviewed = { ...entry.state.reviewed };
@@ -288,12 +289,12 @@ export function toggleReviewed(cwd: string, filePath: string, patch: string): vo
   persist(entry, { ...entry.state, reviewed });
 }
 
-export function reviewError(cwd: string): string | null {
-  return getEntry(cwd).error;
+export function reviewError(cwd: string, commit?: string): string | null {
+  return getEntry(cwd, commit).error;
 }
 
-export function clearReview(cwd: string): void {
-  const entry = getEntry(cwd);
+export function clearReview(cwd: string, commit?: string): void {
+  const entry = getEntry(cwd, commit);
   loadEntry(entry);
   persist(entry, EMPTY_REVIEW);
 }

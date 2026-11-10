@@ -87,6 +87,7 @@ interface Props {
   initialPage?: number;
   /** Source lines to show and mark on first render (`:42`, `:10-20` from a link). */
   initialLines?: FileLineRange;
+  initialEditLine?: number;
   initialState?: FileViewerState;
   onStateChange?: (state: FileViewerState) => void;
   watchEnabled?: boolean;
@@ -725,6 +726,7 @@ export function FileViewer({
   initialState,
   initialPage,
   initialLines,
+  initialEditLine,
   onStateChange,
   watchEnabled: watchRequested = true,
 }: Props) {
@@ -759,6 +761,7 @@ export function FileViewer({
       initialDisplayMode={initialDisplayMode}
       initialState={initialState}
       initialLines={initialLines}
+      initialEditLine={initialEditLine}
       onStateChange={onStateChange}
       watchEnabled={watchEnabled}
     />
@@ -778,6 +781,7 @@ function TextFileViewer({
   initialDisplayMode,
   initialState,
   initialLines,
+  initialEditLine,
   onStateChange,
   watchEnabled = true,
 }: Props) {
@@ -922,8 +926,8 @@ function TextFileViewer({
   const savingRef = useRef(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [draftCopied, setDraftCopied] = useState(false);
-  const [focusEditor, setFocusEditor] = useState(false);
-  const [editLine, setEditLine] = useState<number>();
+  const [focusEditor, setFocusEditor] = useState(initialEditLine !== undefined);
+  const [editLine, setEditLine] = useState(initialEditLine);
 
   useEffect(() => {
     setSaveError(null);

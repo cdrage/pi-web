@@ -21,6 +21,10 @@
 - Never browse the field as it is typed (#461 declined, #1550 shrunk to the above): that sends a request and shows an error for every paused prefix (`/U`, `/Us`…), and its answers race the explicit moves.
 
 ## File access allow-list
+- `/api/git/history` authorizes the cwd against the same lexical and resolved roots as file access.
+  Commit and pagination references accept full hexadecimal object IDs only. Git reads use literal pathspecs, timeouts, and bounded output.
+  Historical diffs read Git objects without external diff drivers, text conversion, or filesystem-monitor hooks.
+  The service confines each requested file to the authorized cwd. Deleted paths need no current filesystem entry.
 - `/api/files` is not a general filesystem browser. Allowed roots: session cwds, their resolved project roots, and roots added with `allowFileRoot()`, which `/api/cwd/validate` and `/api/worktrees` call when they make a location browsable. "Use default directory" too: `/api/default-cwd` only creates `~/pi-cwd/YYYYMMDD`, and the sidebar selects it through `/api/cwd/validate`.
 - `isPathWithinRoots()` (`lib/path-security.ts`) is the single implementation behind `isFilePathAllowed()` and is the security boundary: keep it the only one. It re-resolves and case-folds both sides, so either path form authorizes; roots are stored slash-normalized only as a Set-key convention.
 - `isExistingPathWithinRoots()` resolves the target, then tries the roots that hold it lexically before the rest, stopping at the first canonical match; only canonical containment grants access (a link can land in another root), and `realpath` results are never cached across requests. It used to `realpath` every allowed root on every file request.
@@ -109,6 +113,8 @@
 - The pencil beside a current line opens Source in edit mode at that line. Deleted lines have no edit action.
   Line numbers still select comments. The action uses the existing file editor and its save conflict checks.
   The editor places the caret at the start of the target line and scrolls it into view.
+  History reviews use the same action for the current checkout. Gitlink metadata keeps the action absent for submodule pointers.
+  A repeated source jump moves the caret in the existing draft and preserves its text.
 - Submodule directories show Git's short commit-pointer diff. They support review comments but offer no Source, edit, or download action.
   Git's `diff.submodule` preference cannot replace this patch with a log. An absent diff disables Comment on file.
 - `lib/review-syntax.ts` tokenizes each hunk's old and new source separately, without diff prefixes. Context uses the new side.

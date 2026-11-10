@@ -28,3 +28,23 @@ export interface GitFileDiffResponse {
   patch?: string;
   submodule?: boolean;
 }
+
+export interface GitCommit {
+  sha: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface GitHistoryResponse {
+  isGitRepository: boolean;
+  repositoryRoot: string | null;
+  head: string | null;
+  commits: GitCommit[];
+  hasMore: boolean;
+}
+
+export interface GitCommitResponse extends Omit<GitStatusResponse, "additions" | "deletions"> {
+  commit: GitCommit;
+  parent: string | null;
+}
