@@ -79,6 +79,9 @@
 - `/api/files ?type=read` names a file's language by its extension (`EXT_TO_LANGUAGE` in `lib/file-languages.ts`). `FileViewer` hands it to Prism as is, and a name Prism lacks renders plain with no error, so every value but `text`, `pdf` and `word` must be a language `refractor/all` registers (`app/api/files/language-route.test.mjs`). `html` and `markdown` also turn on Preview and make it the default, so a template that is not a page (`.vue`, `.svelte`, `.astro`) takes `markup`. `.m` stays `text`: Objective-C and MATLAB both use it widely, and either grammar miscolors the other (MATLAB's `%` comments come out as operators); `.mm` is Objective-C++ only. `.conf` stays `text` as well: nginx, Apache and tmux configs are not INI (`.cfg` and `.ini` are). Past 1,000 loaded lines the source view is not highlighted at all (`SOURCE_HIGHLIGHT_MAX_LINES` in `lib/file-viewer-source.ts`, #469).
 - A file with no media or document preview whose first 8000 bytes hold a NUL (git's test; a UTF-16 byte order mark exempts it) answers `binary: true` with no content (`readTextPreviewChunk()`, first chunk only), and the viewer shows a notice with a Download button instead of decoded bytes (#1401). Invalid UTF-8 alone stays text, so Latin-1 files and unfamiliar extensions read as before. Opening such a file never downloads it by itself.
 - `type=read` and `type=download` stream a file through `createFileBodyStream()`, which pauses the disk read while the response's queue is full and resumes in `pull()`; a slow client must not make a whole video or archive pile up in memory.
+- `lib/file-languages.ts` holds the shared filename map for Source and Diff. Deleted files use their path without a file read.
+  Containerfile and Dockerfile names, dotted suffixes, and extensions use the Docker grammar.
+  JSONC, FMF, SVG, plist, nuspec, Mustache, NSIS, and desktop files also have grammars. SVG previews remain images.
 
 ## Which lines wrap
 - The wrap choice (`wrapLines` in `lib/file-viewer-state.ts`) belongs to the source view and the one-column diff view; a rendered preview (markdown, HTML, table) has no lines, so `FileViewer` offers the button in those two modes only. The diff box follows the source box's width rule (`100%` wrapped, `max-content` not).
@@ -93,19 +96,36 @@
 
 ## Code review drafts
 
+- Tracked text diffs use Git's patch output limit of 1 MiB, independent of the source preview limit.
+  A small deletion in a file above 256 KiB still appears. Synthetic patches for new files retain the source size limit.
 - The Diff tab uses `components/DiffReview.tsx`. It supports comments on lines, ranges, and files.
+- The Diff tab shows Loading until its first diff request completes. Only a resolved diff can show the empty state.
+  A ready patch appears before the source read completes. Refreshes retain the current patch until the replacement arrives.
+- Source and Diff share the tab's word wrap preference and toolbar button. Wrapped diff rows keep one gutter per source line.
+- The pencil beside a current line opens Source in edit mode at that line. Deleted lines have no edit action.
+  Line numbers still select comments. The action uses the existing file editor and its save conflict checks.
+  The editor places the caret at the start of the target line and scrolls it into view.
+- Submodule directories show Git's short commit-pointer diff. They support review comments but offer no Source, edit, or download action.
+  Git's `diff.submodule` preference cannot replace this patch with a log. An absent diff disables Comment on file.
+- `lib/review-syntax.ts` tokenizes each hunk's old and new source separately, without diff prefixes. Context uses the new side.
+  Token classes survive line breaks. Each hunk resets syntax state because omitted source is unknown.
+  The review uses the shared lazy Prism loader, Svelte grammar, and light or dark syntax palette. Diff backgrounds remain visible.
+  Token elements stay cached across selections and comment edits. Unknown languages, grammar errors, and hunks above 100,000 characters use plain text.
 - Previous and Next use the changed-file order from `useCodeReview`. Each button stops at its list boundary.
 - The toolbar shows a file-comment action and search. Saved comments reveal the comment count and chat export.
-- Line selection reveals an inline comment action below the range. Copy and clear stay in the comments panel.
+- A line number click opens the comment box and moves focus there. Shift-click extends the range and preserves its text. Copy and clear stay in the comments panel.
+- The selection count sits beside the comment actions as muted text. The textarea starts at the top of the editor.
 - Reviewed marks from older drafts stay in storage. The interface no longer exposes that flag.
 - `hooks/useCodeReview.ts` connects the review store to the existing Git APIs through `lib/code-review-client.ts`. File access rules stay at those APIs.
 - `lib/code-review-store.ts` saves drafts in browser localStorage per repository root. Worktrees have separate roots. Drafts survive file switches and page reloads.
 - Each comment keeps its original code, old and new line ranges, and patch identity. A changed or absent patch removes its saved comments.
 - A live patch update clears the selection and closes the comment editor. Comments on unchanged files remain in the draft.
-- Export reads fresh patches for every comment. A compact numbered prompt uses file and line references. Deleted lines carry an `OLD` label.
+- Export reads fresh patches for every comment. A compact numbered prompt uses file and line references.
+- Selections with deleted lines include their captured diff below the `OLD` anchor. Current-only selections keep the compact format.
+- Captured code uses a fence longer than its embedded backticks. Its indentation follows the numbered item, including two-digit numbers.
 - Export discards obsolete comments before it formats the prompt. Failed diff requests preserve saved comments.
 - The chat export uses paths relative to the destination's cwd, or absolute paths outside it.
-- Mouse clicks select lines. Shift-click selects a range within one hunk. A local Escape consumes the event before the global agent-stop handler.
+- Line number clicks select lines. Shift-click selects a range within one hunk. A local Escape consumes the event before the global agent-stop handler.
 
 ## Web password throttling
 - `lib/auth-throttle.ts` is deliberately global, not per-IP (its header says why). Failures double the delay (1 s → 60 s cap) for everyone; a success or 5 idle minutes resets it. The reset window must stay longer than the max delay, or waiting out one block restarts the burst.

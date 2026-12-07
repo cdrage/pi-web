@@ -26,4 +26,5 @@ export interface GitFileDiffResponse {
   supported: boolean;
   status?: GitFileStatusKind;
   patch?: string;
+  submodule?: boolean;
 }

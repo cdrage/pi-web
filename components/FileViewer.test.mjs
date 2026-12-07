@@ -32,9 +32,9 @@ const source = await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf
  * file-fetching component: the lightweight rows (null when the file does not
  * take them) and the highlighted element.
  */
-function render(data, displayMode, hasGitDiff = false, isDeletedDiff = false, wrapLines = false, filePath = "/tmp/file.txt", targetLines = undefined) {
+function render(data, displayMode, hasGitDiff = false, isDiffOnly = false, wrapLines = false, filePath = "/tmp/file.txt", targetLines = undefined) {
   const sourceLines = data.content.split("\n");
-  const { language, useLightweightSource } = fileSourceView({ data, filePath, displayMode, hasGitDiff, isDeletedDiff, lineCount: sourceLines.length });
+  const { language, useLightweightSource } = fileSourceView({ data, filePath, displayMode, hasGitDiff, isDiffOnly, lineCount: sourceLines.length });
   return {
     lightweightSourceLines: useLightweightSource ? lightweightSourceRows(sourceLines, targetLines, wrapLines) : null,
     highlightedSource: highlightedSourceView({ content: data.content, language, prismReady: true, isDark: false, wrapLines, targetLines }),

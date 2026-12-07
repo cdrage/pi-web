@@ -95,16 +95,16 @@ export function fileHasPreview(
 
 /**
  * The file's kind and the view it is shown in. A binary file has no Preview,
- * whatever its extension (#1401); a deleted file shows its diff. Past
+ * whatever its extension (#1401); a deleted file or submodule shows its diff. Past
  * SOURCE_HIGHLIGHT_MAX_LINES lines the source view is plain rows
  * (`useLightweightSource`), unless the diff or a preview is on screen instead.
  */
-export function fileSourceView({ data, filePath, displayMode, hasGitDiff, isDeletedDiff, lineCount }: {
+export function fileSourceView({ data, filePath, displayMode, hasGitDiff, isDiffOnly, lineCount }: {
   data: SourceFileData | null | undefined;
   filePath: string;
   displayMode: FileViewerDisplayMode;
   hasGitDiff: boolean;
-  isDeletedDiff: boolean;
+  isDiffOnly: boolean;
   lineCount: number;
 }) {
   const isBinary = data?.binary === true;
@@ -113,7 +113,7 @@ export function fileSourceView({ data, filePath, displayMode, hasGitDiff, isDele
   const isHtml = !isBinary && language === "html";
   const isMarkdown = !isBinary && language === "markdown";
   const hasPreview = fileHasPreview(data, isHtml, isMarkdown, isDelimitedTable);
-  const effectiveDisplayMode = isDeletedDiff ? "diff" : displayMode;
+  const effectiveDisplayMode = isDiffOnly ? "diff" : displayMode;
   const useLightweightSource = lineCount > SOURCE_HIGHLIGHT_MAX_LINES
     && !(effectiveDisplayMode === "diff" && hasGitDiff)
     && !(effectiveDisplayMode === "preview" && hasPreview);

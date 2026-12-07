@@ -11,6 +11,7 @@ interface Props {
   wrapLines: boolean;
   /** Focus the textarea once mounted: true when the user just chose Edit. */
   focusOnMount: boolean;
+  focusLine?: number;
   onSave: () => void;
 }
 
@@ -31,13 +32,44 @@ function applyTextareaEdit(textarea: HTMLTextAreaElement, filePath: string, edit
   textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
 }
 
+function focusAtLine(textarea: HTMLTextAreaElement, line: number) {
+  let offset = 0;
+  for (let current = 1; current < line; current++) {
+    const end = textarea.value.indexOf("\n", offset);
+    if (end === -1) {
+      break;
+    }
+    offset = end + 1;
+  }
+
+  textarea.setSelectionRange(offset, offset);
+  if (offset === 0) {
+    return;
+  }
+
+  // Measure the same wrapping without changing the visible text or its undo history.
+  const measure = textarea.cloneNode() as HTMLTextAreaElement;
+  Object.assign(measure.style, {
+    position: "absolute",
+    visibility: "hidden",
+    width: `${textarea.clientWidth}px`,
+    height: "0",
+    paddingBlock: "0",
+    overflow: "hidden",
+  });
+  measure.value = textarea.value.slice(0, offset) + " ";
+  textarea.after(measure);
+  textarea.scrollTop = measure.scrollHeight - textarea.clientHeight / 2;
+  measure.remove();
+}
+
 /**
  * The file viewer's editor (ADR 0009): a plain textarea over the draft. It is
  * uncontrolled, so typing re-renders nothing; the draft's `revision` keys it
  * when the draft is replaced. Tab indents by the file's own unit until Esc
  * lets go of it, so keyboard users can still move on.
  */
-export function FileTextEditor({ filePath, draft, label, wrapLines, focusOnMount, onSave }: Props) {
+export function FileTextEditor({ filePath, draft, label, wrapLines, focusOnMount, focusLine, onSave }: Props) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const tabReleasedRef = useRef(false);
   const indentUnit = useMemo(() => detectIndentUnit(draft.original), [draft.original]);
@@ -47,8 +79,8 @@ export function FileTextEditor({ filePath, draft, label, wrapLines, focusOnMount
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.focus({ preventScroll: true });
-    textarea.setSelectionRange(0, 0);
-  }, [focusOnMount]);
+    focusAtLine(textarea, focusLine ?? 1);
+  }, [focusLine, focusOnMount]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;

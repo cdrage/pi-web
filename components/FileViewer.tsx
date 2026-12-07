@@ -785,7 +785,6 @@ function TextFileViewer({
   const { t } = useI18n();
   const [data, setData] = useState<FileData | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
-  const [gitDiffLoading, setGitDiffLoading] = useState(false);
   const [gitDiffResolved, setGitDiffResolved] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -894,10 +893,8 @@ function TextFileViewer({
 
   const fetchGitDiff = useCallback(async (targetPath: string) => {
     const requestId = ++gitDiffRequestRef.current;
-    setGitDiffLoading(true);
     if (!cwd) {
       setGitDiff(null);
-      setGitDiffLoading(false);
       setGitDiffResolved(true);
       return;
     }
@@ -912,7 +909,6 @@ function TextFileViewer({
       if (requestId === gitDiffRequestRef.current) setGitDiff(null);
     } finally {
       if (requestId === gitDiffRequestRef.current) {
-        setGitDiffLoading(false);
         setGitDiffResolved(true);
       }
     }
@@ -927,6 +923,7 @@ function TextFileViewer({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [draftCopied, setDraftCopied] = useState(false);
   const [focusEditor, setFocusEditor] = useState(false);
+  const [editLine, setEditLine] = useState<number>();
 
   useEffect(() => {
     setSaveError(null);
@@ -934,14 +931,17 @@ function TextFileViewer({
     setFocusEditor(false);
   }, [filePath]);
 
-  const startEditing = useCallback(() => {
-    if (!data?.edit?.editable) return;
+  const startEditing = useCallback((line?: number) => {
+    if (!data?.edit?.editable) {
+      return;
+    }
     setSaveError(null);
     setFocusEditor(true);
+    setEditLine(line);
     startFileDraft(filePath, {
       text: editableText(data.content),
       base: data.edit.sha256,
-      returnMode: displayMode,
+      returnMode: line === undefined ? displayMode : "source",
     });
   }, [data, displayMode, filePath]);
 
@@ -1134,7 +1134,7 @@ function TextFileViewer({
   }, [fetchGitDiff, filePath, gitRefreshKey, watchEnabled]);
 
   const hasGitDiff = gitDiff?.supported === true && typeof gitDiff.patch === "string";
-  const isDeletedDiff = hasGitDiff && gitDiff.status === "deleted";
+  const isDiffOnly = hasGitDiff && (gitDiff.status === "deleted" || gitDiff.submodule === true);
   const viewerContent = data?.content ?? "";
   const sourceLines = useMemo(() => viewerContent.split("\n"), [viewerContent]);
   const {
@@ -1146,7 +1146,7 @@ function TextFileViewer({
     hasPreview,
     effectiveDisplayMode,
     useLightweightSource,
-  } = fileSourceView({ data, filePath, displayMode, hasGitDiff, isDeletedDiff, lineCount: sourceLines.length });
+  } = fileSourceView({ data, filePath, displayMode, hasGitDiff, isDiffOnly, lineCount: sourceLines.length });
 
   useEffect(() => {
     // HTML gets the same rendered-first treatment as markdown: a generated page
@@ -1226,7 +1226,7 @@ function TextFileViewer({
     [isHtml, effectiveDisplayMode, rawHtml],
   );
   // A partly loaded HTML file previews whole, so Load more belongs to its source view.
-  const showLoadMore = !!data?.truncated && !(isHtml && effectiveDisplayMode === "preview");
+  const showLoadMore = !editing && !!data?.truncated && !(isHtml && effectiveDisplayMode === "preview");
   // react-syntax-highlighter rebuilds every token element on each render, which
   // costs hundreds of milliseconds on large files. Cache the rendered trees so
   // unrelated re-renders (panel open/close, selection changes) reuse them as-is.
@@ -1292,9 +1292,13 @@ function TextFileViewer({
   }, [displayMode, mentionLineRange, onMentionLines]);
 
   useEffect(() => {
-    if (!scrollRestorePendingRef.current || loading) return;
-    if (error && !isDeletedDiff && displayMode !== "diff") return;
-    if (requestedInitialDisplayMode === "diff" && !gitDiffResolved) return;
+    if (!scrollRestorePendingRef.current || (loading && effectiveDisplayMode !== "diff")) {
+      return;
+    }
+    if (error && !isDiffOnly && displayMode !== "diff") return;
+    if (effectiveDisplayMode === "diff" && !gitDiffResolved) {
+      return;
+    }
     if (requestedInitialDisplayMode === "diff" && hasGitDiff && displayMode !== "diff") return;
 
     const content = contentRef.current;
@@ -1323,7 +1327,7 @@ function TextFileViewer({
     gitDiffResolved,
     hasGitDiff,
     isBinary,
-    isDeletedDiff,
+    isDiffOnly,
     loading,
     requestedInitialDisplayMode,
     targetLines,
@@ -1405,7 +1409,7 @@ function TextFileViewer({
     };
   }, [cwd, filePath, hasOpenFile, sourceSessionId]);
 
-  if (loading || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !data)) {
+  if (loading && effectiveDisplayMode !== "diff" && !editing) {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 13 }}>
         {t("i18n.loading")}
@@ -1413,7 +1417,7 @@ function TextFileViewer({
     );
   }
 
-  if (error && !isDeletedDiff && !editing && displayMode !== "diff") {
+  if (error && !isDiffOnly && !editing && displayMode !== "diff") {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--danger)", fontSize: 13 }}>
         {error}
@@ -1421,21 +1425,21 @@ function TextFileViewer({
     );
   }
 
-  if (!data && !isDeletedDiff && !editing && displayMode !== "diff") return null;
+  if (!data && !isDiffOnly && !editing && displayMode !== "diff") return null;
 
   const content = viewerContent;
   const lines = sourceLines;
-  const displayModes: DisplayMode[] = isDeletedDiff
+  const displayModes: DisplayMode[] = isDiffOnly
     ? ["diff"]
     : [
         "source",
         ...(hasPreview ? ["preview" as const] : []),
         ...(hasReviewView ? ["diff" as const] : []),
       ];
-  const metadata = isDeletedDiff
-    ? t("files.deleted")
+  const metadata = isDiffOnly
+    ? t(gitDiff.submodule ? "files.submodule" : "files.deleted")
     : !data
-      ? language
+      ? loading ? t("i18n.loading") : error ?? language
       : isBinary
         ? `${t("files.binary")} · ${formatSize(data.size)}`
         : `${language} · ${lines.length} lines · ${formatSize(data.size)}`;
@@ -1462,7 +1466,7 @@ function TextFileViewer({
         </span>
 
         <span className="file-viewer-meta" title={metadata}>{metadata}</span>
-        {!isDeletedDiff && (
+        {!isDiffOnly && (
           <span
             title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
             aria-label={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
@@ -1528,10 +1532,10 @@ function TextFileViewer({
           )}
 
           <div className="file-viewer-actions">
-            {!editing && !isBinary && !isDeletedDiff && data?.edit && (
+            {!editing && !isBinary && !isDiffOnly && data?.edit && (
               <button
                 type="button"
-                onClick={startEditing}
+                onClick={() => startEditing()}
                 aria-disabled={!data.edit.editable}
                 title={data.edit.editable ? t("files.edit") : t(NOT_EDITABLE_KEYS[data.edit.reason])}
                 aria-label={t("files.edit")}
@@ -1594,7 +1598,7 @@ function TextFileViewer({
             )}
           </div>
 
-          {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
+          {!isDiffOnly && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
         </div>
       </div>
 
@@ -1663,9 +1667,14 @@ function TextFileViewer({
               label={getFileName(filePath)}
               wrapLines={wrapLines}
               focusOnMount={focusEditor}
+              focusLine={editLine}
               onSave={() => { if (!changedOnDisk) void saveDraft(); }}
             />
           </>
+        ) : effectiveDisplayMode === "diff" && !gitDiffResolved ? (
+          <div role="status" style={{ padding: 24, color: "var(--text-dim)", fontSize: 12 }}>
+            {t("i18n.loading")}
+          </div>
         ) : effectiveDisplayMode === "diff" && hasReviewView ? (
           <DiffReview
             patch={gitDiff?.patch ?? ""}
@@ -1673,6 +1682,8 @@ function TextFileViewer({
             review={review}
             onAddReview={onAddReview}
             onOpenDiff={onOpenDiff}
+            wrapLines={wrapLines}
+            onEditLine={!isDiffOnly && data?.edit?.editable ? startEditing : undefined}
           />
         ) : isHtml && effectiveDisplayMode === "preview" && data?.truncated && !htmlFull?.text ? (
           <div style={{ padding: 24, color: "var(--text-dim)", fontSize: 12 }}>

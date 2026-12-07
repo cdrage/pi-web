@@ -6,6 +6,8 @@ export const koLocale: LocalePlugin = {
   id: "ko",
   label: "한국어",
   messages: {
+    "files.editor.editLine": "{line}줄에서 파일 편집",
+    "files.submodule": "서브모듈",
     ...previewKo,
     "layout.resizeTerminal": "터미널 패널 크기 조절",
     "terminal.showPanel": "터미널 패널 표시",

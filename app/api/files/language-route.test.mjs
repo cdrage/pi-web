@@ -21,9 +21,9 @@ const { allowFileRoot } = await jiti.import("../../../lib/allowed-roots.ts");
 allowFileRoot(root);
 
 const { EXT_TO_LANGUAGE: extensionMap } = await jiti.import("../../../lib/file-languages.ts");
-// PDF and Word files are streamed by ?type=read, never shown as source.
+// Images and documents are streamed by ?type=read.
 const textExtensions = Object.keys(extensionMap)
-  .filter((ext) => ext !== "pdf" && ext !== "docx");
+  .filter((ext) => !["pdf", "docx", "svg"].includes(ext));
 assert.ok(textExtensions.includes("ts") && textExtensions.every(Boolean), "EXT_TO_LANGUAGE keys not read");
 
 async function languageOf(name) {
@@ -65,6 +65,19 @@ test("JSX gets its tags colored and an ambiguous extension stays plain", async (
   }
   assert.equal(await languageOf("analysis.R"), "r");
   assert.equal(await languageOf("plot.m"), "text");
+});
+
+test("container recipes and Podman Desktop config formats have grammars", async () => {
+  const names = {
+    Containerfile: "dockerfile", "Containerfile.dev": "dockerfile",
+    "hello.containerfile": "dockerfile", Dockerfile: "dockerfile", "Dockerfile.dev": "dockerfile",
+    "hello.dockerfile": "dockerfile", "settings.jsonc": "json5", "main.fmf": "yaml",
+    "package.nuspec": "xml", "Info.plist": "xml",
+    "template.mustache": "mustache", "installer.nsh": "nsis", "app.desktop": "ini",
+  };
+  for (const [name, expected] of Object.entries(names)) {
+    assert.equal(await languageOf(name), expected, name);
+  }
 });
 
 test("a binary file without a preview answers binary, never its bytes as text (#1401)", async () => {
